@@ -149,6 +149,7 @@ private:
     juce::Rectangle<float> getAppearanceSwatchRect(int index) const noexcept;
     juce::Rectangle<float> getAppearanceSliderRect(int index) const noexcept;
     juce::Rectangle<float> getAppearanceFooterBtnRect(int index) const noexcept;
+    juce::Rectangle<float> getAppearanceLangBtnRect() const noexcept;
     void paintAppearancePanel(juce::Graphics& g) const;
     void drawToolIcon(juce::Graphics& g, ToolMode t, juce::Rectangle<float> r, juce::Colour col,
                       float strokeBoost = 0.0f) const;
@@ -303,6 +304,7 @@ private:
 
     // Appearance & Colors panel (persisted via juce::PropertiesFile)
     bool appearancePanelOpen = false;
+    bool appearanceLangVi = true;   // true = Tiếng Việt (mặc định), false = English
     int appearancePresetIdx = 0; // 0..5, -1 = custom
     float bgBrightness = 0.0f;      // -40 .. +40 (%)
     float bgContrast = 100.0f;      //  50 .. 160 (%)
@@ -313,7 +315,7 @@ private:
     float noteContrast = 100.0f;    //  60 .. 160 (%)
     float noteSaturation = 100.0f;  //  30 .. 160 (%)
     int activeAppearanceSlider = -1;
-    int hoveredAppearanceBtn = -1;  // 0..5 presets, 10..15 swatches, 20=reset, 21=close
+    int hoveredAppearanceBtn = -1;  // 0..5 presets, 10..15 swatches, 20=reset, 21=close, 22=lang
 
     // Right-click hold-drag-release palette
     bool paletteOpen = false;

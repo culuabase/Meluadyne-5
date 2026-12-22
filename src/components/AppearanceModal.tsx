@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Palette, RotateCcw, Sun, Moon, X } from 'lucide-react';
 import { CanvasTheme } from '../types/pitch';
 import {
   APPEARANCE_PRESETS,
   AppearancePreset,
   AppearanceSettings,
+  getHueColorName,
+  getNoteHueColorName,
   NOTE_COLOR_SWATCHES,
 } from '../utils/appearance';
 
@@ -25,6 +27,7 @@ interface SliderRowProps {
   min: number;
   max: number;
   unit: string;
+  suffixText?: string;
   showSign?: boolean;
   isClassic: boolean;
   onChange: (val: number) => void;
@@ -36,11 +39,12 @@ const SliderRow: React.FC<SliderRowProps> = ({
   min,
   max,
   unit,
+  suffixText,
   showSign,
   isClassic,
   onChange,
 }) => {
-  const formatted = `${showSign && value > 0 ? '+' : ''}${Math.round(value)}${unit}`;
+  const formatted = `${showSign && value > 0 ? '+' : ''}${Math.round(value)}${unit}${suffixText ? ` · ${suffixText}` : ''}`;
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-[11px]">
@@ -61,6 +65,8 @@ const SliderRow: React.FC<SliderRowProps> = ({
   );
 };
 
+const LANG_KEY = 'meluadyne_appearance_lang';
+
 export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   open,
   canvasTheme,
@@ -71,8 +77,27 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onReset,
   onClose,
 }) => {
+  const [lang, setLang] = useState<'vi' | 'en'>(() => {
+    try {
+      return localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'vi';
+    } catch {
+      return 'vi';
+    }
+  });
+
   if (!open) return null;
   const isClassic = canvasTheme === 'classic';
+  const isVi = lang === 'vi';
+
+  const toggleLang = () => {
+    const next = isVi ? 'en' : 'vi';
+    setLang(next);
+    try {
+      localStorage.setItem(LANG_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const update = (patch: Partial<AppearanceSettings>) => {
     onChange({
@@ -83,7 +108,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   };
 
   return (
-    <div className="fixed right-4 top-20 z-50 w-[332px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-[8px] border shadow-2xl select-none transition-colors"
+    <div
+      className="fixed right-4 top-20 z-50 w-[340px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-[8px] border shadow-2xl select-none transition-colors"
       style={{
         backgroundColor: isClassic ? 'rgba(246, 247, 249, 0.96)' : 'rgba(25, 28, 34, 0.96)',
         borderColor: isClassic ? '#b4b8c2' : '#353a46',
@@ -98,18 +124,31 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
         <div className="flex items-center gap-2">
           <Palette className="w-4 h-4 text-[#e67e32]" />
           <span className={`text-[12.5px] font-bold ${isClassic ? 'text-[#1c1f24]' : 'text-white'}`}>
-            Màu sắc, Sáng tối &amp; Tương phản
+            {isVi ? 'Màu sắc, Sáng tối & Tương phản' : 'Appearance & Colors'}
           </span>
         </div>
-        <button
-          onClick={onClose}
-          className={`p-1 rounded hover:bg-[#e67e32]/20 transition-colors ${
-            isClassic ? 'text-[#4b515e]' : 'text-[#a3abb8]'
-          }`}
-          title="Đóng"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={toggleLang}
+            className={`px-1.5 py-0.5 text-[10px] font-bold rounded border transition-colors ${
+              isClassic
+                ? 'border-[#c3c7d0] bg-white text-[#1c1f24] hover:border-[#e67e32]'
+                : 'border-[#3a404e] bg-[#22262f] text-[#e6e8ec] hover:border-[#e67e32]'
+            }`}
+            title={isVi ? 'Chuyển sang tiếng Anh' : 'Switch to Vietnamese'}
+          >
+            {isVi ? 'VI' : 'EN'}
+          </button>
+          <button
+            onClick={onClose}
+            className={`p-1 rounded hover:bg-[#e67e32]/20 transition-colors ${
+              isClassic ? 'text-[#4b515e]' : 'text-[#a3abb8]'
+            }`}
+            title={isVi ? 'Đóng' : 'Close'}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       <div className="p-3.5 space-y-4">
@@ -121,7 +160,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 isClassic ? 'text-[#626875]' : 'text-[#8890a0]'
               }`}
             >
-              Preset có sẵn
+              {isVi ? 'Mẫu màu có sẵn' : 'Presets'}
             </span>
             <button
               onClick={onToggleTheme}
@@ -132,7 +171,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               }`}
             >
               {isClassic ? <Sun className="w-3 h-3 text-[#d97706]" /> : <Moon className="w-3 h-3 text-[#fbbf24]" />}
-              <span>{isClassic ? 'Nền sáng' : 'Nền tối'}</span>
+              <span>{isClassic ? (isVi ? 'Nền sáng' : 'Light') : isVi ? 'Nền tối' : 'Dark'}</span>
             </button>
           </div>
 
@@ -165,7 +204,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                       isClassic ? 'text-[#1e2228]' : 'text-[#e4e7ee]'
                     }`}
                   >
-                    {preset.label}
+                    {isVi ? preset.label : preset.labelEn}
                   </span>
                 </button>
               );
@@ -182,10 +221,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               isClassic ? 'text-[#626875]' : 'text-[#8890a0]'
             }`}
           >
-            Nền làm việc (Background)
+            {isVi ? 'Nền làm việc' : 'Background'}
           </div>
           <SliderRow
-            label="Độ sáng nền"
+            label={isVi ? 'Độ sáng nền' : 'BG Brightness'}
             value={appearance.bgBrightness}
             min={-40}
             max={40}
@@ -195,7 +234,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             onChange={(bgBrightness) => update({ bgBrightness })}
           />
           <SliderRow
-            label="Độ tương phản nền"
+            label={isVi ? 'Độ tương phản nền' : 'BG Contrast'}
             value={appearance.bgContrast}
             min={50}
             max={160}
@@ -204,16 +243,17 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             onChange={(bgContrast) => update({ bgContrast })}
           />
           <SliderRow
-            label="Ám màu nền (Hue)"
+            label={isVi ? 'Màu ám nền' : 'BG Hue Tint'}
             value={appearance.bgHue}
             min={0}
             max={360}
             unit="°"
+            suffixText={getHueColorName(appearance.bgHue, lang)}
             isClassic={isClassic}
             onChange={(bgHue) => update({ bgHue })}
           />
           <SliderRow
-            label="Mức độ ám màu nền"
+            label={isVi ? 'Mức độ ám màu nền' : 'BG Tint Strength'}
             value={appearance.bgTint}
             min={0}
             max={100}
@@ -227,43 +267,64 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
 
         {/* Note Controls */}
         <div className="space-y-2.5">
-          <div
-            className={`text-[10.5px] font-semibold uppercase tracking-wide ${
-              isClassic ? 'text-[#626875]' : 'text-[#8890a0]'
-            }`}
-          >
-            Màu sắc nốt (Notes)
+          <div className="flex items-center justify-between">
+            <span
+              className={`text-[10.5px] font-semibold uppercase tracking-wide ${
+                isClassic ? 'text-[#626875]' : 'text-[#8890a0]'
+              }`}
+            >
+              {isVi ? 'Màu sắc nốt' : 'Notes'}
+            </span>
+            <span className={`text-[10.5px] font-medium ${isClassic ? 'text-[#525866]' : 'text-[#9aa2b1]'}`}>
+              {getNoteHueColorName(appearance.noteHue, lang)}
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="grid grid-cols-6 gap-1">
             {NOTE_COLOR_SWATCHES.map((sw) => {
               const selected = Math.abs(appearance.noteHue - sw.hue) <= 4;
               return (
                 <button
                   key={sw.label}
                   onClick={() => update({ noteHue: sw.hue })}
-                  title={sw.label}
-                  className={`w-6 h-6 rounded-full border-2 transition-transform hover:scale-110 ${
-                    selected ? 'border-white ring-1 ring-[#e67e32] scale-110' : 'border-black/25'
-                  }`}
-                  style={{ backgroundColor: sw.color }}
-                />
+                  title={isVi ? sw.label : sw.labelEn}
+                  className="flex flex-col items-center gap-0.5 py-0.5 rounded hover:bg-[#e67e32]/10 transition-colors"
+                >
+                  <span
+                    className={`w-6 h-6 rounded-full border-2 transition-transform hover:scale-110 ${
+                      selected ? 'border-white ring-1 ring-[#e67e32] scale-105' : 'border-black/25'
+                    }`}
+                    style={{ backgroundColor: sw.color }}
+                  />
+                  <span
+                    className={`text-[9.5px] leading-tight truncate max-w-full ${
+                      selected
+                        ? 'text-[#e67e32] font-bold'
+                        : isClassic
+                          ? 'text-[#4f5563]'
+                          : 'text-[#9aa2b1]'
+                    }`}
+                  >
+                    {isVi ? sw.label : sw.labelEn}
+                  </span>
+                </button>
               );
             })}
           </div>
 
           <SliderRow
-            label="Tông màu nốt (Hue)"
+            label={isVi ? 'Tông màu nốt' : 'Note Hue Shift'}
             value={appearance.noteHue}
             min={-180}
             max={180}
             unit="°"
+            suffixText={getNoteHueColorName(appearance.noteHue, lang)}
             showSign
             isClassic={isClassic}
             onChange={(noteHue) => update({ noteHue })}
           />
           <SliderRow
-            label="Độ sáng nốt"
+            label={isVi ? 'Độ sáng nốt' : 'Note Brightness'}
             value={appearance.noteBrightness}
             min={60}
             max={140}
@@ -272,7 +333,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             onChange={(noteBrightness) => update({ noteBrightness })}
           />
           <SliderRow
-            label="Độ tương phản nốt"
+            label={isVi ? 'Độ tương phản nốt' : 'Note Contrast'}
             value={appearance.noteContrast}
             min={60}
             max={160}
@@ -281,7 +342,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             onChange={(noteContrast) => update({ noteContrast })}
           />
           <SliderRow
-            label="Độ rực màu (Saturation)"
+            label={isVi ? 'Độ rực màu nốt' : 'Note Saturation'}
             value={appearance.noteSaturation}
             min={30}
             max={160}
@@ -306,13 +367,13 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             }`}
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Mặc định</span>
+            <span>{isVi ? 'Mặc định' : 'Reset'}</span>
           </button>
           <button
             onClick={onClose}
             className="px-3.5 py-1 text-[11.5px] font-bold rounded bg-[#e67e32] hover:bg-[#f28c3f] text-[#14161c] transition-colors"
           >
-            Xong
+            {isVi ? 'Xong' : 'Done'}
           </button>
         </div>
       </div>

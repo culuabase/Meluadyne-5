@@ -804,7 +804,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(1, "Show Track List", true, showTrackRail);
         m.addItem(37, juce::String::fromUTF8("Show Original Notes (Gray)"), true, showOriginalNotes);
         m.addItem(33, darkMode ? "Dark Studio Theme" : "Classic Light Theme", true, darkMode);
-        m.addItem(53, "Appearance & Colors...");
+        m.addItem(53, juce::String::fromUTF8("M\u00e0u s\u1eafc, S\u00e1ng t\u1ed1i & T\u01b0\u01a1ng ph\u1ea3n..."));
         m.addItem(2, "Fit View to Vocal", hasNotes);
         m.addSeparator();
         m.addSectionHeader("Playback & Editing");
@@ -870,7 +870,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addSeparator();
         m.addItem(38, "Auto-Detect Key & Scale", hasNotes);
         m.addItem(33, darkMode ? "Switch to Classic Light Theme" : "Switch to Dark Studio Theme");
-        m.addItem(53, "Appearance & Colors...");
+        m.addItem(53, juce::String::fromUTF8("M\u00e0u s\u1eafc, S\u00e1ng t\u1ed1i & T\u01b0\u01a1ng ph\u1ea3n..."));
         m.addSeparator();
         m.addItem(35, "Keyboard Shortcuts...");
     } else {
@@ -1341,6 +1341,7 @@ void ToneBlobAudioProcessorEditor::loadSettings() {
     vibNaturalPct = std::clamp(static_cast<float>(pf.getDoubleValue("vibNaturalPct", 72.0)), 0.0f, 100.0f);
     vibFadeInPct = std::clamp(static_cast<float>(pf.getDoubleValue("vibFadeInPct", 45.0)), 5.0f, 100.0f);
     vibTailDropCents = std::clamp(static_cast<float>(pf.getDoubleValue("vibTailDropCents", -8.0)), -60.0f, 40.0f);
+    appearanceLangVi = pf.getBoolValue("appearanceLangVi", true);
     appearancePresetIdx = std::clamp(pf.getIntValue("appearancePresetIdx", 0), -1, 5);
     bgBrightness = std::clamp(static_cast<float>(pf.getDoubleValue("bgBrightness", 0.0)), -40.0f, 40.0f);
     bgContrast = std::clamp(static_cast<float>(pf.getDoubleValue("bgContrast", 100.0)), 50.0f, 160.0f);
@@ -1376,6 +1377,7 @@ void ToneBlobAudioProcessorEditor::saveSettings() const {
     pf.setValue("vibNaturalPct", static_cast<double>(vibNaturalPct));
     pf.setValue("vibFadeInPct", static_cast<double>(vibFadeInPct));
     pf.setValue("vibTailDropCents", static_cast<double>(vibTailDropCents));
+    pf.setValue("appearanceLangVi", appearanceLangVi);
     pf.setValue("appearancePresetIdx", appearancePresetIdx);
     pf.setValue("bgBrightness", static_cast<double>(bgBrightness));
     pf.setValue("bgContrast", static_cast<double>(bgContrast));
@@ -1539,7 +1541,8 @@ void ToneBlobAudioProcessorEditor::openShortcutsPanel() {
 
 namespace {
 struct VstAppearancePresetDef {
-    const char* name;
+    const char* nameVi;
+    const char* nameEn;
     bool dark;
     uint32_t swatchBg;
     uint32_t swatchNote;
@@ -1548,22 +1551,35 @@ struct VstAppearancePresetDef {
 };
 
 static const VstAppearancePresetDef kAppearancePresets[6] = {
-    { "Melodyne Classic", false, 0xffe8eaee, 0xffee783d,   0.0f, 100.0f, 220.0f,  0.0f,   0.0f, 100.0f, 100.0f, 100.0f },
-    { "MeLua Dark",       true,  0xff191a1f, 0xffe84a2f,   2.0f, 108.0f,  12.0f, 16.0f,  -8.0f, 104.0f, 110.0f, 118.0f },
-    { "Vovious Midnight", true,  0xff121a2b, 0xff47b8f0,   0.0f, 115.0f, 218.0f, 48.0f, 185.0f, 102.0f, 108.0f, 112.0f },
-    { "High Contrast",    true,  0xff0b0c0f, 0xffffb703, -14.0f, 145.0f, 220.0f,  6.0f,  18.0f, 114.0f, 132.0f, 130.0f },
-    { "Warm Amber",       true,  0xff1f1813, 0xfff5a623,   6.0f, 106.0f,  28.0f, 42.0f,  26.0f, 105.0f, 108.0f, 105.0f },
-    { "Ocean Light",      false, 0xffdde8ef, 0xff14b8a6,  -3.0f, 110.0f, 198.0f, 38.0f, 152.0f,  96.0f, 110.0f, 108.0f },
+    { "C\u1ed5 \u0111i\u1ec3n (Melodyne)", "Melodyne Classic", false, 0xffe8eaee, 0xffee783d,   0.0f, 100.0f, 220.0f,  0.0f,   0.0f, 100.0f, 100.0f, 100.0f },
+    { "T\u1ed1i \u1ea5m (MeL\u1eeda)",      "MeLua Dark",       true,  0xff191a1f, 0xffe84a2f,   2.0f, 108.0f,  12.0f, 16.0f,  -8.0f, 104.0f, 110.0f, 118.0f },
+    { "\u0110\u00eam xanh (Vovious)",       "Vovious Midnight", true,  0xff121a2b, 0xff47b8f0,   0.0f, 115.0f, 218.0f, 48.0f, 185.0f, 102.0f, 108.0f, 112.0f },
+    { "T\u01b0\u01a1ng ph\u1ea3n cao",      "High Contrast",    true,  0xff0b0c0f, 0xffffb703, -14.0f, 145.0f, 220.0f,  6.0f,  18.0f, 114.0f, 132.0f, 130.0f },
+    { "H\u1ed5 ph\u00e1ch \u1ea5m",         "Warm Amber",       true,  0xff1f1813, 0xfff5a623,   6.0f, 106.0f,  28.0f, 42.0f,  26.0f, 105.0f, 108.0f, 105.0f },
+    { "Bi\u1ec3n xanh s\u00e1ng",           "Ocean Light",      false, 0xffdde8ef, 0xff14b8a6,  -3.0f, 110.0f, 198.0f, 38.0f, 152.0f,  96.0f, 110.0f, 108.0f },
 };
 
-static const struct { float hue; uint32_t col; } kNoteSwatches[6] = {
-    {    0.0f, 0xffee783d },
-    {  -18.0f, 0xffe63946 },
-    {   28.0f, 0xfff5b041 },
-    {  148.0f, 0xff2ec4b6 },
-    { -158.0f, 0xff3b82f6 },
-    {  -68.0f, 0xffa855f7 },
+static const struct { float hue; uint32_t col; const char* nameVi; const char* nameEn; } kNoteSwatches[6] = {
+    {    0.0f, 0xffee783d, "Cam",                "Orange" },
+    {  -18.0f, 0xffe63946, "\u0110\u1ecf L\u1eeda", "Red" },
+    {   28.0f, 0xfff5b041, "V\u00e0ng",          "Gold" },
+    {  148.0f, 0xff2ec4b6, "Ng\u1ecdc",          "Teal" },
+    { -158.0f, 0xff3b82f6, "D\u01b0\u01a1ng",    "Blue" },
+    {  -68.0f, 0xffa855f7, "T\u00edm",           "Purple" },
 };
+
+static juce::String getHueColorName(float hueDeg, bool vi) {
+    float h = std::fmod(hueDeg, 360.0f);
+    if (h < 0.0f) h += 360.0f;
+    if (h < 18.0f || h >= 342.0f) return juce::String::fromUTF8(vi ? "\u0110\u1ecf" : "Red");
+    if (h < 45.0f)  return juce::String::fromUTF8(vi ? "Cam" : "Orange");
+    if (h < 70.0f)  return juce::String::fromUTF8(vi ? "V\u00e0ng" : "Yellow");
+    if (h < 150.0f) return juce::String::fromUTF8(vi ? "Xanh l\u00e1" : "Green");
+    if (h < 195.0f) return juce::String::fromUTF8(vi ? "Xanh ng\u1ecdc" : "Cyan");
+    if (h < 255.0f) return juce::String::fromUTF8(vi ? "Xanh d\u01b0\u01a1ng" : "Blue");
+    if (h < 300.0f) return juce::String::fromUTF8(vi ? "T\u00edm" : "Purple");
+    return juce::String::fromUTF8(vi ? "H\u1ed3ng" : "Pink");
+}
 } // namespace
 
 juce::Colour ToneBlobAudioProcessorEditor::adjustBgColour(juce::Colour c, bool isClassic) const noexcept {
@@ -1646,8 +1662,8 @@ void ToneBlobAudioProcessorEditor::resetAppearanceSettings() {
 }
 
 juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearancePanelBounds() const noexcept {
-    const float pw = 324.0f;
-    const float ph = 520.0f;
+    const float pw = 336.0f;
+    const float ph = 532.0f;
     const float px = std::max(10.0f, static_cast<float>(getWidth()) - pw - 16.0f);
     const float py = std::max(kMenuBarH + kToolbarH + 8.0f, (static_cast<float>(getHeight()) - ph) * 0.5f);
     return { px, std::min(py, std::max(kMenuBarH + kToolbarH + 4.0f, static_cast<float>(getHeight()) - ph - 8.0f)), pw, std::min(ph, static_cast<float>(getHeight()) - kMenuBarH - kToolbarH - 12.0f) };
@@ -1663,7 +1679,9 @@ juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearancePresetRect(int
 
 juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearanceSwatchRect(int index) const noexcept {
     const auto p = getAppearancePanelBounds();
-    return { p.getX() + 14.0f + index * 30.0f, p.getY() + 318.0f, 22.0f, 22.0f };
+    const float step = (p.getWidth() - 28.0f) / 6.0f;
+    const float cx = p.getX() + 14.0f + step * (static_cast<float>(index) + 0.5f);
+    return { cx - 11.0f, p.getY() + 318.0f, 22.0f, 22.0f };
 }
 
 juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearanceSliderRect(int index) const noexcept {
@@ -1673,17 +1691,23 @@ juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearanceSliderRect(int
     if (index < 4) {
         return { x, p.getY() + 178.0f + index * 32.0f, w, 14.0f };
     }
-    return { x, p.getY() + 368.0f + (index - 4) * 32.0f, w, 14.0f };
+    return { x, p.getY() + 382.0f + (index - 4) * 32.0f, w, 14.0f };
+}
+
+juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearanceLangBtnRect() const noexcept {
+    const auto p = getAppearancePanelBounds();
+    return { p.getRight() - 48.0f, p.getY() + 10.0f, 34.0f, 20.0f };
 }
 
 juce::Rectangle<float> ToneBlobAudioProcessorEditor::getAppearanceFooterBtnRect(int index) const noexcept {
     const auto p = getAppearancePanelBounds();
     const float by = p.getBottom() - 34.0f;
-    if (index == 0) return { p.getX() + 14.0f, by, 76.0f, 24.0f };
+    if (index == 0) return { p.getX() + 14.0f, by, 86.0f, 24.0f };
     return { p.getRight() - 88.0f, by, 74.0f, 24.0f };
 }
 
 void ToneBlobAudioProcessorEditor::paintAppearancePanel(juce::Graphics& g) const {
+    const bool vi = appearanceLangVi;
     const auto p = getAppearancePanelBounds();
     g.setColour(juce::Colour(0x7a000000));
     g.fillRoundedRectangle(p.translated(0.0f, 6.0f), 8.0f);
@@ -1694,11 +1718,22 @@ void ToneBlobAudioProcessorEditor::paintAppearancePanel(juce::Graphics& g) const
 
     g.setColour(juce::Colours::white);
     g.setFont(juce::Font(12.5f, juce::Font::bold));
-    g.drawText("Appearance & Colors", static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 10.0f), 220, 20, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8(vi ? "M\u00e0u s\u1eafc, S\u00e1ng t\u1ed1i & T\u01b0\u01a1ng ph\u1ea3n" : "Appearance & Colors"),
+               static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 10.0f), 255, 20, juce::Justification::centredLeft);
+
+    const auto lb = getAppearanceLangBtnRect();
+    g.setColour(hoveredAppearanceBtn == 22 ? juce::Colour(0xff313744) : juce::Colour(0xff22262f));
+    g.fillRoundedRectangle(lb, 4.0f);
+    g.setColour(juce::Colour(0xff424957));
+    g.drawRoundedRectangle(lb, 4.0f, 0.9f);
+    g.setColour(juce::Colours::white);
+    g.setFont(juce::Font(10.0f, juce::Font::bold));
+    g.drawText(vi ? "VI" : "EN", lb.toNearestInt(), juce::Justification::centred);
 
     g.setColour(juce::Colour(0xff8890a0));
     g.setFont(juce::Font(10.0f, juce::Font::bold));
-    g.drawText("PRESETS", static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 38.0f), 120, 14, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8(vi ? "M\u1eaaU M\u00c0U C\u00d3 S\u1eb4N" : "PRESETS"),
+               static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 38.0f), 180, 14, juce::Justification::centredLeft);
 
     for (int i = 0; i < 6; ++i) {
         const auto r = getAppearancePresetRect(i);
@@ -1715,14 +1750,21 @@ void ToneBlobAudioProcessorEditor::paintAppearancePanel(juce::Graphics& g) const
         g.fillRoundedRectangle(sw.reduced(4.0f, 4.5f), 1.5f);
         g.setColour(juce::Colour(0xffe4e7ee));
         g.setFont(juce::Font(10.5f, active ? juce::Font::bold : juce::Font::plain));
-        g.drawText(kAppearancePresets[i].name, static_cast<int>(sw.getRight() + 5.0f), static_cast<int>(r.getY()),
+        g.drawText(juce::String::fromUTF8(vi ? kAppearancePresets[i].nameVi : kAppearancePresets[i].nameEn),
+                   static_cast<int>(sw.getRight() + 5.0f), static_cast<int>(r.getY()),
                    static_cast<int>(r.getWidth() - 28.0f), static_cast<int>(r.getHeight()), juce::Justification::centredLeft);
     }
 
     g.setColour(juce::Colour(0xff8890a0));
     g.setFont(juce::Font(10.0f, juce::Font::bold));
-    g.drawText("BACKGROUND", static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 146.0f), 160, 14, juce::Justification::centredLeft);
-    g.drawText("NOTES", static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 300.0f), 160, 14, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8(vi ? "N\u1ec0N L\u00c0M VI\u1ec6C" : "BACKGROUND"),
+               static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 146.0f), 160, 14, juce::Justification::centredLeft);
+    g.drawText(juce::String::fromUTF8(vi ? "M\u00c0U S\u1eaeC N\u1ed0T" : "NOTES"),
+               static_cast<int>(p.getX() + 14.0f), static_cast<int>(p.getY() + 300.0f), 160, 14, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xffa7afbe));
+    g.setFont(juce::Font(10.0f, juce::Font::plain));
+    g.drawText(getHueColorName(20.0f + noteHue, vi),
+               static_cast<int>(p.getRight() - 120.0f), static_cast<int>(p.getY() + 300.0f), 106, 14, juce::Justification::centredRight);
 
     for (int i = 0; i < 6; ++i) {
         const auto sr = getAppearanceSwatchRect(i);
@@ -1731,27 +1773,45 @@ void ToneBlobAudioProcessorEditor::paintAppearancePanel(juce::Graphics& g) const
         g.fillEllipse(sr);
         g.setColour(sel ? juce::Colours::white : juce::Colour(0x55000000));
         g.drawEllipse(sr, sel ? 1.8f : 1.0f);
+        g.setColour(sel ? juce::Colour(0xffe67e32) : juce::Colour(0xff9aa2b1));
+        g.setFont(juce::Font(9.2f, sel ? juce::Font::bold : juce::Font::plain));
+        g.drawText(juce::String::fromUTF8(vi ? kNoteSwatches[i].nameVi : kNoteSwatches[i].nameEn),
+                   static_cast<int>(sr.getX() - 14.0f), static_cast<int>(sr.getBottom() + 2.0f),
+                   static_cast<int>(sr.getWidth() + 28.0f), 13, juce::Justification::centred);
     }
 
-    const char* labels[8] = {
+    const char* labelsVi[8] = {
+        "\u0110\u1ed9 s\u00e1ng n\u1ec1n",
+        "\u0110\u1ed9 t\u01b0\u01a1ng ph\u1ea3n n\u1ec1n",
+        "M\u00e0u \u00e1m n\u1ec1n",
+        "M\u1ee9c \u00e1m m\u00e0u n\u1ec1n",
+        "T\u00f4ng m\u00e0u n\u1ed1t",
+        "\u0110\u1ed9 s\u00e1ng n\u1ed1t",
+        "\u0110\u1ed9 t\u01b0\u01a1ng ph\u1ea3n n\u1ed1t",
+        "\u0110\u1ed9 r\u1ef1c m\u00e0u n\u1ed1t"
+    };
+    const char* labelsEn[8] = {
         "BG Brightness", "BG Contrast", "BG Hue Tint", "BG Tint Strength",
         "Note Hue Shift", "Note Brightness", "Note Contrast", "Note Saturation"
     };
     const float vals[8] = { bgBrightness, bgContrast, bgHue, bgTint, noteHue, noteBrightness, noteContrast, noteSaturation };
     const float mins[8] = { -40.0f, 50.0f, 0.0f, 0.0f, -180.0f, 60.0f, 60.0f, 30.0f };
     const float maxs[8] = { 40.0f, 160.0f, 360.0f, 100.0f, 180.0f, 140.0f, 160.0f, 160.0f };
-    const char* units[8] = { "%", "%", " deg", "%", " deg", "%", "%", "%" };
+    const char* units[8] = { "%", "%", "\u00b0", "%", "\u00b0", "%", "%", "%" };
 
     for (int i = 0; i < 8; ++i) {
         const auto r = getAppearanceSliderRect(i);
         g.setColour(juce::Colour(0xffb8becb));
         g.setFont(juce::Font(10.8f, juce::Font::plain));
-        g.drawText(labels[i], static_cast<int>(r.getX()), static_cast<int>(r.getY() - 16.0f), 160, 15, juce::Justification::centredLeft);
+        g.drawText(juce::String::fromUTF8(vi ? labelsVi[i] : labelsEn[i]),
+                   static_cast<int>(r.getX()), static_cast<int>(r.getY() - 16.0f), 170, 15, juce::Justification::centredLeft);
         const int rv = static_cast<int>(std::round(vals[i]));
-        const juce::String vt = ((i == 0 || i == 4) && rv > 0 ? "+" : "") + juce::String(rv) + units[i];
+        juce::String vt = ((i == 0 || i == 4) && rv > 0 ? "+" : "") + juce::String(rv) + juce::String::fromUTF8(units[i]);
+        if (i == 2) vt += juce::String::fromUTF8(" \u00b7 ") + getHueColorName(bgHue, vi);
+        else if (i == 4) vt += juce::String::fromUTF8(" \u00b7 ") + getHueColorName(20.0f + noteHue, vi);
         g.setColour(juce::Colours::white);
-        g.setFont(juce::Font(10.8f, juce::Font::bold));
-        g.drawText(vt, static_cast<int>(r.getRight() - 68.0f), static_cast<int>(r.getY() - 16.0f), 68, 15, juce::Justification::centredRight);
+        g.setFont(juce::Font(10.6f, juce::Font::bold));
+        g.drawText(vt, static_cast<int>(r.getRight() - 128.0f), static_cast<int>(r.getY() - 16.0f), 128, 15, juce::Justification::centredRight);
         const float cy = r.getCentreY();
         const float tx1 = r.getX() + 5.0f;
         const float tx2 = r.getRight() - 5.0f;
@@ -1772,14 +1832,14 @@ void ToneBlobAudioProcessorEditor::paintAppearancePanel(juce::Graphics& g) const
     g.fillRoundedRectangle(bReset, 4.0f);
     g.setColour(juce::Colour(0xffcfd4de));
     g.setFont(juce::Font(11.5f, juce::Font::plain));
-    g.drawText("Reset", bReset.toNearestInt(), juce::Justification::centred);
+    g.drawText(juce::String::fromUTF8(vi ? "M\u1eb7c \u0111\u1ecbnh" : "Reset"), bReset.toNearestInt(), juce::Justification::centred);
 
     const auto bClose = getAppearanceFooterBtnRect(1);
     g.setColour(hoveredAppearanceBtn == 21 ? juce::Colour(0xfff28c3f) : juce::Colour(0xffe67e32));
     g.fillRoundedRectangle(bClose, 4.0f);
     g.setColour(juce::Colour(0xff14161c));
     g.setFont(juce::Font(11.5f, juce::Font::bold));
-    g.drawText("Done", bClose.toNearestInt(), juce::Justification::centred);
+    g.drawText(vi ? "Xong" : "Done", bClose.toNearestInt(), juce::Justification::centred);
 }
 
 juce::Rectangle<float> ToneBlobAudioProcessorEditor::getPitchPanelBounds() const noexcept {
@@ -4745,6 +4805,7 @@ void ToneBlobAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
             if (nextBtn < 0) for (int i = 0; i < 6; ++i) if (getAppearanceSwatchRect(i).contains(e.position)) nextBtn = 10 + i;
             if (nextBtn < 0 && getAppearanceFooterBtnRect(0).contains(e.position)) nextBtn = 20;
             if (nextBtn < 0 && getAppearanceFooterBtnRect(1).contains(e.position)) nextBtn = 21;
+            if (nextBtn < 0 && getAppearanceLangBtnRect().contains(e.position)) nextBtn = 22;
             bool onSlider = false;
             for (int i = 0; i < 8; ++i) if (getAppearanceSliderRect(i).expanded(4.0f, 7.0f).contains(e.position)) onSlider = true;
             setMouseCursor(onSlider ? juce::MouseCursor::LeftRightResizeCursor
@@ -5005,6 +5066,12 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
     if (appearancePanelOpen) {
         const auto ap = getAppearancePanelBounds();
         if (ap.contains(e.position)) {
+            if (getAppearanceLangBtnRect().contains(e.position)) {
+                appearanceLangVi = !appearanceLangVi;
+                saveSettings();
+                repaint();
+                return;
+            }
             for (int i = 0; i < 6; ++i) {
                 if (getAppearancePresetRect(i).contains(e.position)) { applyAppearancePreset(i); return; }
             }

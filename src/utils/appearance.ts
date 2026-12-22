@@ -15,6 +15,7 @@ export interface AppearanceSettings {
 export interface AppearancePreset {
   id: string;
   label: string;
+  labelEn: string;
   theme: CanvasTheme;
   swatchBg: string;
   swatchNote: string;
@@ -36,7 +37,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
 export const APPEARANCE_PRESETS: AppearancePreset[] = [
   {
     id: 'melodyne_classic',
-    label: 'Melodyne Classic',
+    label: 'Cổ điển (Melodyne)',
+    labelEn: 'Melodyne Classic',
     theme: 'classic',
     swatchBg: '#e8eaee',
     swatchNote: '#ee783d',
@@ -53,7 +55,8 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   },
   {
     id: 'melua_dark',
-    label: 'MeLửa Dark',
+    label: 'Tối ấm (MeLửa)',
+    labelEn: 'MeLửa Dark',
     theme: 'dark',
     swatchBg: '#191a1f',
     swatchNote: '#e84a2f',
@@ -70,7 +73,8 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   },
   {
     id: 'vovious_midnight',
-    label: 'Vovious Midnight',
+    label: 'Đêm xanh (Vovious)',
+    labelEn: 'Vovious Midnight',
     theme: 'dark',
     swatchBg: '#121a2b',
     swatchNote: '#47b8f0',
@@ -88,6 +92,7 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   {
     id: 'high_contrast',
     label: 'Tương phản cao',
+    labelEn: 'High Contrast',
     theme: 'dark',
     swatchBg: '#0b0c0f',
     swatchNote: '#ffb703',
@@ -104,7 +109,8 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   },
   {
     id: 'warm_amber',
-    label: 'Warm Amber',
+    label: 'Hổ phách ấm',
+    labelEn: 'Warm Amber',
     theme: 'dark',
     swatchBg: '#1f1813',
     swatchNote: '#f5a623',
@@ -121,7 +127,8 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   },
   {
     id: 'ocean_light',
-    label: 'Ocean Light',
+    label: 'Biển xanh sáng',
+    labelEn: 'Ocean Light',
     theme: 'classic',
     swatchBg: '#dde8ef',
     swatchNote: '#14b8a6',
@@ -138,14 +145,32 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   },
 ];
 
-export const NOTE_COLOR_SWATCHES: Array<{ label: string; hue: number; color: string }> = [
-  { label: 'Cam Melodyne', hue: 0, color: '#ee783d' },
-  { label: 'Đỏ Lửa', hue: -18, color: '#e63946' },
-  { label: 'Vàng Kim', hue: 28, color: '#f5b041' },
-  { label: 'Xanh Ngọc', hue: 148, color: '#2ec4b6' },
-  { label: 'Xanh Dương', hue: -158, color: '#3b82f6' },
-  { label: 'Tím Neon', hue: -68, color: '#a855f7' },
+export const NOTE_COLOR_SWATCHES: Array<{ label: string; labelEn: string; hue: number; color: string }> = [
+  { label: 'Cam', labelEn: 'Orange', hue: 0, color: '#ee783d' },
+  { label: 'Đỏ Lửa', labelEn: 'Red', hue: -18, color: '#e63946' },
+  { label: 'Vàng', labelEn: 'Gold', hue: 28, color: '#f5b041' },
+  { label: 'Ngọc', labelEn: 'Teal', hue: 148, color: '#2ec4b6' },
+  { label: 'Dương', labelEn: 'Blue', hue: -158, color: '#3b82f6' },
+  { label: 'Tím', labelEn: 'Purple', hue: -68, color: '#a855f7' },
 ];
+
+/** Convert a 0..360 hue angle into a clear Vietnamese (or English) color name. */
+export function getHueColorName(hueDeg: number, lang: 'vi' | 'en' = 'vi'): string {
+  const h = ((hueDeg % 360) + 360) % 360;
+  if (h < 18 || h >= 342) return lang === 'vi' ? 'Đỏ' : 'Red';
+  if (h < 45) return lang === 'vi' ? 'Cam' : 'Orange';
+  if (h < 70) return lang === 'vi' ? 'Vàng' : 'Yellow';
+  if (h < 150) return lang === 'vi' ? 'Xanh lá' : 'Green';
+  if (h < 195) return lang === 'vi' ? 'Xanh ngọc' : 'Cyan';
+  if (h < 255) return lang === 'vi' ? 'Xanh dương' : 'Blue';
+  if (h < 300) return lang === 'vi' ? 'Tím' : 'Purple';
+  return lang === 'vi' ? 'Hồng' : 'Pink';
+}
+
+/** Convert a note hue shift (relative to classic Melodyne orange ~20 deg) into a color name. */
+export function getNoteHueColorName(noteHueShift: number, lang: 'vi' | 'en' = 'vi'): string {
+  return getHueColorName(20 + noteHueShift, lang);
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
