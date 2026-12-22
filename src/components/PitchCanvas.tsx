@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  evaluateCustomCurveOffset,
   evaluateDisplayedMidi,
   simplifyFreehandCurveToNodes,
 } from '../audio/renderer';
@@ -89,6 +90,8 @@ interface DragState {
   lastAuditionMidi: number | null;
   hasMutated: boolean;
   nodeIndex?: number;
+  nodeStartOffset?: number;
+  drawPendingAnchor?: boolean;
   startPxPerSec?: number;
   startPxPerSemi?: number;
   anchorTime?: number;
@@ -239,6 +242,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
   const [freehandStroke, setFreehandStroke] = useState<{ noteId: string; pts: CustomCurveNode[] } | null>(null);
   const [worldStroke, setWorldStroke] = useState<Array<{ time: number; midi: number }> | null>(null);
   const [hoveredNode, setHoveredNode] = useState<{ noteId: string; index: number } | null>(null);
+  const [hoveredCurveInsert, setHoveredCurveInsert] = useState<{ noteId: string; t: number; offset: number; x: number; y: number } | null>(null);
   const [hoveredTransitionId, setHoveredTransitionId] = useState<string | null>(null);
   const [blobScale, setBlobScale] = useState<number>(() => {
     try {
@@ -462,6 +466,50 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     [draftCurve, midiToScreenY, notes, pxPerSecond, timeToScreenX, tool]
   );
 
+  const findCurveSegmentAt = useCallback(
+    (x: number, y: number): { note: PitchNote; t: number; offset: number; px: number; py: number; insertIndex: number; baseNodes: CustomCurveNode[] } | null => {
+      if (tool !== 'draw' && !draftCurve) return null;
+      const hitDist = 9;
+      const candidates: Array<{ note: PitchNote; nodes: CustomCurveNode[] }> = [];
+      if (draftCurve && draftCurve.nodes.length >= 2) {
+        const dn = notes.find((n) => n.id === draftCurve.noteId);
+        if (dn) candidates.push({ note: dn, nodes: draftCurve.nodes });
+      }
+      if (tool === 'draw') {
+        for (let ni = notes.length - 1; ni >= 0; ni--) {
+          const n = notes[ni];
+          if (draftCurve && draftCurve.noteId === n.id) continue;
+          if (n.customCurve && n.customCurve.length >= 2) {
+            candidates.push({ note: n, nodes: n.customCurve });
+          }
+        }
+      }
+      for (const { note, nodes: activeNodes } of candidates) {
+        const bw = Math.max(12, (note.end - note.start) * pxPerSecond);
+        const nx1 = timeToScreenX(note.start);
+        const firstX = nx1 + activeNodes[0].t * bw;
+        const lastX = nx1 + activeNodes[activeNodes.length - 1].t * bw;
+        if (x < firstX - hitDist || x > lastX + hitDist) continue;
+        const t = clamp((x - nx1) / bw, activeNodes[0].t, activeNodes[activeNodes.length - 1].t);
+        const sampledOff = evaluateCustomCurveOffset(activeNodes, t);
+        if (sampledOff === null) continue;
+        const cy = midiToScreenY(note.targetMidi + sampledOff);
+        if (Math.abs(y - cy) <= hitDist) {
+          let insertIndex = activeNodes.length;
+          for (let i = 0; i < activeNodes.length; i++) {
+            if (activeNodes[i].t > t) {
+              insertIndex = i;
+              break;
+            }
+          }
+          return { note, t, offset: sampledOff, px: nx1 + t * bw, py: cy, insertIndex, baseNodes: [...activeNodes] };
+        }
+      }
+      return null;
+    },
+    [draftCurve, midiToScreenY, notes, pxPerSecond, timeToScreenX, tool]
+  );
+
   const commitDraftCurve = useCallback(() => {
     if (!draftCurve) return;
     const updated = notes.map((n) =>
@@ -478,21 +526,49 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     setFreehandStroke(null);
   }, []);
 
-  // Confirm/cancel draft curve with Enter / Escape
+  const clearNoteCurve = useCallback(
+    (noteId: string) => {
+      const updated = notes.map((n) => (n.id === noteId ? { ...n, customCurve: undefined } : n));
+      onNotesChange(updated, true, 'Xóa đường vẽ cao độ');
+      if (draftCurve?.noteId === noteId) setDraftCurve(null);
+    },
+    [draftCurve, notes, onNotesChange]
+  );
+
+  // Confirm/cancel/clear draft curve with Enter / Escape / Delete / Backspace
   useEffect(() => {
-    if (!draftCurve) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        commitDraftCurve();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        cancelDraftCurve();
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (draftCurve) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitDraftCurve();
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelDraftCurve();
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          clearNoteCurve(draftCurve.noteId);
+          return;
+        }
+      } else if (tool === 'draw' && (e.key === 'Delete' || e.key === 'Backspace')) {
+        const targetId = hoveredId && notes.some((n) => n.id === hoveredId && n.customCurve?.length)
+          ? hoveredId
+          : notes.find((n) => selectedIds.has(n.id) && n.customCurve?.length)?.id;
+        if (targetId) {
+          e.preventDefault();
+          clearNoteCurve(targetId);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cancelDraftCurve, commitDraftCurve, draftCurve]);
+  }, [cancelDraftCurve, clearNoteCurve, commitDraftCurve, draftCurve, hoveredId, notes, selectedIds, tool]);
 
   // High-DPI Melodyne Canvas Rendering
   useEffect(() => {
@@ -931,10 +1007,13 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
 
     // 6. Draw Iconic Melodyne Dark-Crimson Pitch Curve WITH crisp White Halo (UNCLIPPED so scoops/overshoots escape the blob!)
     if (sorted.length > 0) {
-      // Optional faint unclipped original pitch curve when drift/modulation is edited on selected notes
+      // Optional faint unclipped original pitch curve when drift/modulation/customCurve is edited
       for (const note of sorted) {
-        if (!selectedIds.has(note.id) || isBypassed) continue;
-        if (Math.abs(note.driftPct - 100) + Math.abs(note.modulationPct - 100) <= 2) continue;
+        if (isBypassed) continue;
+        const isDraftNote = draftCurve?.noteId === note.id;
+        const hasCurveEdit = isDraftNote || (note.customCurve && note.customCurve.length >= 2);
+        const hasDriftModEdit = selectedIds.has(note.id) && Math.abs(note.driftPct - 100) + Math.abs(note.modulationPct - 100) > 2;
+        if (!hasCurveEdit && !hasDriftModEdit) continue;
         const x = timeToScreenX(note.start);
         const bw = Math.max(12, (note.end - note.start) * pxPerSecond);
         if (x + bw < KEYBOARD_WIDTH - 40 || x > w + 40) continue;
@@ -1077,18 +1156,25 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       if (!activeNodes || activeNodes.length < 2) continue;
 
       const showNodes = tool === 'draw' || isDraft || selectedIds.has(note.id);
+      const tFirst = activeNodes[0].t;
+      const tLast = activeNodes[activeNodes.length - 1].t;
+      const spanPx = Math.max(12, (tLast - tFirst) * bw);
+      const curveSteps = Math.max(20, Math.min(260, Math.ceil(spanPx / 2.2)));
       ctx.save();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
 
-      // Subtle dark outline so crisp white Vovious line pops on BOTH light Melodyne and dark canvas!
+      // Smooth cosine-interpolated Vovious pitch curve (matches audio rendering 1-to-1!)
       ctx.beginPath();
-      activeNodes.forEach((pt, idx) => {
-        const px = x + pt.t * bw;
-        const py = midiToScreenY(note.targetMidi + pt.offset);
-        if (idx === 0) ctx.moveTo(px, py);
+      for (let s = 0; s <= curveSteps; s++) {
+        const u = s / curveSteps;
+        const t = tFirst + u * (tLast - tFirst);
+        const off = evaluateCustomCurveOffset(activeNodes, t) ?? activeNodes[0].offset;
+        const px = x + t * bw;
+        const py = midiToScreenY(note.targetMidi + off);
+        if (s === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
-      });
+      }
       ctx.strokeStyle = isClassic ? 'rgba(28, 12, 24, 0.55)' : 'rgba(0, 0, 0, 0.55)';
       ctx.lineWidth = 4.0;
       ctx.stroke();
@@ -1098,7 +1184,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       ctx.lineWidth = 2.0;
       ctx.stroke();
 
-      // Hollow white circle nodes (○) at peaks/troughs (exact look of attached Vovious screenshot!)
+      // Hollow white circle nodes (○) at anchors/peaks/troughs
       if (showNodes) {
         activeNodes.forEach((pt, idx) => {
           const px = x + pt.t * bw;
@@ -1112,6 +1198,18 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
           ctx.lineWidth = isHov ? 2.2 : 1.75;
           ctx.stroke();
         });
+        // Subtle ghost anchor dot on hovered segment to indicate click-to-insert
+        if (tool === 'draw' && hoveredCurveInsert?.noteId === note.id && !hoveredNode) {
+          ctx.beginPath();
+          ctx.arc(hoveredCurveInsert.x, hoveredCurveInsert.y, 4.6, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255, 209, 102, 0.32)';
+          ctx.fill();
+          ctx.setLineDash([2, 2]);
+          ctx.strokeStyle = '#ffd166';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
       }
       ctx.restore();
     }
@@ -1539,6 +1637,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     hoverSplitPos,
     hoveredId,
     hoveredNode,
+    hoveredCurveInsert,
     hoveredTransitionId,
     isBypassed,
     isClassic,
@@ -1697,8 +1796,42 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         lastAuditionMidi: null,
         hasMutated: false,
         nodeIndex: nodeHit.index,
+        nodeStartOffset: baseNodes[nodeHit.index]?.offset ?? 0,
       };
       return;
+    }
+
+    // Check Vovious curve segment hit in draw mode -> insert new anchor node & immediately drag it!
+    if (tool === 'draw') {
+      const segHit = findCurveSegmentAt(x, y);
+      if (segHit) {
+        const nextNodes = [...segHit.baseNodes];
+        const newNode: CustomCurveNode = {
+          t: Number(clamp(segHit.t, 0, 1).toFixed(4)),
+          offset: Number(clamp(segHit.offset, -6, 6).toFixed(3)),
+        };
+        nextNodes.splice(segHit.insertIndex, 0, newNode);
+        setDraftCurve({ noteId: segHit.note.id, nodes: nextNodes });
+        onSelectNotes(new Set([segHit.note.id]));
+        setHoveredCurveInsert(null);
+        dragRef.current = {
+          kind: 'drag-curve-node',
+          startX: x,
+          startY: y,
+          pointerX: x,
+          pointerY: y,
+          startScrollLeft: scrollLeft,
+          startScrollTop: scrollTop,
+          initialNotes: new Map([[segHit.note.id, { ...segHit.note }]]),
+          primaryId: segHit.note.id,
+          fineMode: e.altKey,
+          lastAuditionMidi: null,
+          hasMutated: true,
+          nodeIndex: segHit.insertIndex,
+          nodeStartOffset: newNode.offset,
+        };
+        return;
+      }
     }
 
     // Melodyne Pitch Transition Tool: drag yellow transition line between two notes to soften/tighten glide!
@@ -1742,12 +1875,16 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       }
 
       if (tool === 'draw') {
-        // Start freehand Vovious pitch curve drawing across this note!
+        // Start pending Vovious stroke: short-click adds anchor point, drag draws smooth freehand curve!
         onSelectNotes(new Set([note.id]));
         const bw = Math.max(12, (note.end - note.start) * pxPerSecond);
         const nx1 = timeToScreenX(note.start);
         const t = clamp((x - nx1) / bw, 0, 1);
-        const offset = clamp(screenYToMidi(y) - note.targetMidi, -4, 4);
+        let rawMidi = screenYToMidi(y);
+        if (e.shiftKey) {
+          rawMidi = snapToScale ? snapMidiToScale(rawMidi, keyRoot, scaleType) : Math.round(rawMidi);
+        }
+        const offset = clamp(rawMidi - note.targetMidi, -6, 6);
         const startPt: CustomCurveNode = { t, offset: Number(offset.toFixed(3)) };
         freehandPtsRef.current = [startPt];
         setFreehandStroke({ noteId: note.id, pts: [startPt] });
@@ -1763,7 +1900,8 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
           primaryId: note.id,
           fineMode: e.altKey,
           lastAuditionMidi: null,
-          hasMutated: true,
+          hasMutated: false,
+          drawPendingAnchor: true,
         };
         return;
       }
@@ -1868,8 +2006,21 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       const nHit = findCurveNodeAt(x, y);
       if (nHit) {
         setHoveredNode({ noteId: nHit.note.id, index: nHit.index });
+        setHoveredCurveInsert(null);
       } else {
         setHoveredNode(null);
+        const segHit = tool === 'draw' ? findCurveSegmentAt(x, y) : null;
+        if (segHit) {
+          setHoveredCurveInsert({
+            noteId: segHit.note.id,
+            t: segHit.t,
+            offset: segHit.offset,
+            x: segHit.px,
+            y: segHit.py,
+          });
+        } else {
+          setHoveredCurveInsert(null);
+        }
       }
       if (tool === 'pitch') {
         const transHit = hitTestTransitionArc(x, y);
@@ -1902,27 +2053,48 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     const fine = e.altKey || drag.fineMode;
 
     if (drag.kind === 'draw-freehand') {
+      if (Math.hypot(dx, dy) >= 5) {
+        drag.drawPendingAnchor = false;
+        drag.hasMutated = true;
+      }
       if (drag.primaryId) {
         const note = drag.initialNotes.get(drag.primaryId);
         if (note) {
           const bw = Math.max(12, (note.end - note.start) * pxPerSecond);
           const nx1 = timeToScreenX(note.start);
           const t = clamp((x - nx1) / bw, 0, 1);
-          const offset = clamp(screenYToMidi(y) - note.targetMidi, -6, 6);
+          let rawMidi = screenYToMidi(y);
+          if (e.shiftKey) {
+            rawMidi = snapToScale ? snapMidiToScale(rawMidi, keyRoot, scaleType) : Math.round(rawMidi);
+          }
+          const offset = clamp(rawMidi - note.targetMidi, -6, 6);
           const pts = [...freehandPtsRef.current, { t, offset: Number(offset.toFixed(3)) }];
           freehandPtsRef.current = pts;
           setFreehandStroke({ noteId: note.id, pts });
-          setDragLabel({ x: x + 16, y: y - 20, text: `${Math.round(offset * 100)}¢` });
+          const absMidi = note.targetMidi + offset;
+          setDragLabel({
+            x: x + 16,
+            y: y - 20,
+            text: `${midiToNoteName(absMidi)} (${offset >= 0 ? '+' : ''}${Math.round(offset * 100)}¢)${e.shiftKey ? ' [Snap]' : ''}`,
+          });
         }
       } else {
+        let nextMidi = clamp(screenYToMidi(y), MIDI_MIN, MIDI_MAX);
+        if (e.shiftKey) {
+          nextMidi = snapToScale ? snapMidiToScale(nextMidi, keyRoot, scaleType) : Math.round(nextMidi);
+        }
         const nextPt = {
           time: Math.max(0, screenXToTime(x)),
-          midi: clamp(screenYToMidi(y), MIDI_MIN, MIDI_MAX),
+          midi: nextMidi,
         };
         const pts = [...worldStrokeRef.current, nextPt];
         worldStrokeRef.current = pts;
         setWorldStroke(pts);
-        setDragLabel({ x: x + 16, y: y - 20, text: midiToNoteName(nextPt.midi) });
+        setDragLabel({
+          x: x + 16,
+          y: y - 20,
+          text: `${midiToNoteName(nextPt.midi)}${e.shiftKey ? ' [Snap]' : ''}`,
+        });
       }
       return;
     }
@@ -1933,7 +2105,17 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         const bw = Math.max(12, (note.end - note.start) * pxPerSecond);
         const nx1 = timeToScreenX(note.start);
         const tRaw = clamp((x - nx1) / bw, 0, 1);
-        const offset = clamp(screenYToMidi(y) - note.targetMidi, -4, 4);
+        let offset: number;
+        if (fine && drag.nodeStartOffset !== undefined) {
+          const deltaSemi = -(y - drag.startY) / pxPerSemitone;
+          offset = clamp(drag.nodeStartOffset + deltaSemi * 0.25, -6, 6);
+        } else {
+          let rawMidi = screenYToMidi(y);
+          if (e.shiftKey) {
+            rawMidi = snapToScale ? snapMidiToScale(rawMidi, keyRoot, scaleType) : Math.round(rawMidi);
+          }
+          offset = clamp(rawMidi - note.targetMidi, -6, 6);
+        }
         setDraftCurve((prev) => {
           if (!prev || prev.noteId !== note.id) return prev;
           const nextNodes = prev.nodes.map((pt, i) => {
@@ -1948,7 +2130,12 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
           return { noteId: prev.noteId, nodes: nextNodes };
         });
         drag.hasMutated = true;
-        setDragLabel({ x: x + 16, y: y - 20, text: `${offset >= 0 ? '+' : ''}${Math.round(offset * 100)}¢` });
+        const absMidi = note.targetMidi + offset;
+        setDragLabel({
+          x: x + 16,
+          y: y - 20,
+          text: `${midiToNoteName(absMidi)} (${offset >= 0 ? '+' : ''}${Math.round(offset * 100)}¢)${fine ? ' [Fine]' : e.shiftKey ? ' [Snap]' : ''}`,
+        });
       }
       return;
     }
@@ -2232,10 +2419,57 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     onStopHoldAudition();
     const drag = dragRef.current;
     if (drag && drag.kind === 'draw-freehand') {
+      const uneditedOffsetAt = (n: PitchNote, tNorm: number) =>
+        clamp(evaluateDisplayedMidi({ ...n, customCurve: undefined }, tNorm) - n.targetMidi, -6, 6);
+
       if (drag.primaryId) {
-        const simplified = simplifyFreehandCurveToNodes(freehandPtsRef.current);
-        if (simplified.length >= 2) {
-          setDraftCurve({ noteId: drag.primaryId, nodes: simplified });
+        const note = drag.initialNotes.get(drag.primaryId);
+        if (note && drag.drawPendingAnchor && freehandPtsRef.current.length >= 1) {
+          // Short-click on note in Draw mode -> Vovious anchor point preserving unedited contour endpoints!
+          const clickPt = freehandPtsRef.current[0];
+          const ct = clamp(clickPt.t, 0.02, 0.98);
+          const co = clamp(clickPt.offset, -6, 6);
+          const existing = draftCurve?.noteId === note.id ? [...draftCurve.nodes] : note.customCurve ? [...note.customCurve] : null;
+          if (existing && existing.length >= 2) {
+            const nextNodes = [...existing];
+            let insIdx = nextNodes.length;
+            for (let i = 0; i < nextNodes.length; i++) {
+              if (nextNodes[i].t > ct) {
+                insIdx = i;
+                break;
+              }
+            }
+            nextNodes.splice(insIdx, 0, { t: Number(ct.toFixed(4)), offset: Number(co.toFixed(3)) });
+            setDraftCurve({ noteId: note.id, nodes: nextNodes });
+          } else {
+            const startOff = Number(uneditedOffsetAt(note, 0).toFixed(3));
+            const endOff = Number(uneditedOffsetAt(note, 1).toFixed(3));
+            setDraftCurve({
+              noteId: note.id,
+              nodes: [
+                { t: 0, offset: startOff },
+                { t: Number(ct.toFixed(4)), offset: Number(co.toFixed(3)) },
+                { t: 1, offset: endOff },
+              ],
+            });
+          }
+        } else {
+          const simplified = simplifyFreehandCurveToNodes(freehandPtsRef.current);
+          if (note && simplified.length >= 2) {
+            // Smooth entry/exit boundary blend when stroke starts or ends inside the note
+            const blended = [...simplified];
+            if (blended[0].t > 0.05) {
+              const entryT = clamp(blended[0].t - 0.04, 0, blended[0].t - 0.01);
+              blended.unshift({ t: Number(entryT.toFixed(4)), offset: Number(uneditedOffsetAt(note, entryT).toFixed(3)) });
+            }
+            if (blended[blended.length - 1].t < 0.95) {
+              const exitT = clamp(blended[blended.length - 1].t + 0.04, blended[blended.length - 1].t + 0.01, 1);
+              blended.push({ t: Number(exitT.toFixed(4)), offset: Number(uneditedOffsetAt(note, exitT).toFixed(3)) });
+            }
+            setDraftCurve({ noteId: drag.primaryId, nodes: blended });
+          } else if (simplified.length >= 2) {
+            setDraftCurve({ noteId: drag.primaryId, nodes: simplified });
+          }
         }
         freehandPtsRef.current = [];
         setFreehandStroke(null);
@@ -2271,7 +2505,17 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
             });
           }
           const curve = simplifyFreehandCurveToNodes(rawCurve);
-          if (curve.length >= 2) touched.push({ noteId: n.id, curve });
+          if (curve.length >= 2) {
+            if (curve[0].t > 0.05) {
+              const entryT = clamp(curve[0].t - 0.04, 0, curve[0].t - 0.01);
+              curve.unshift({ t: Number(entryT.toFixed(4)), offset: Number(uneditedOffsetAt(n, entryT).toFixed(3)) });
+            }
+            if (curve[curve.length - 1].t < 0.95) {
+              const exitT = clamp(curve[curve.length - 1].t + 0.04, curve[curve.length - 1].t + 0.01, 1);
+              curve.push({ t: Number(exitT.toFixed(4)), offset: Number(uneditedOffsetAt(n, exitT).toFixed(3)) });
+            }
+            touched.push({ noteId: n.id, curve });
+          }
         }
         if (touched.length === 1) {
           setDraftCurve({ noteId: touched[0].noteId, nodes: touched[0].curve });
@@ -2406,7 +2650,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       }
     }
 
-    // Double-click a hollow circle node in Draw mode to remove it
+    // Double-click a hollow circle node in Draw mode to remove it (clears curve if <= 2 remain)
     const nodeHit = findCurveNodeAt(x, y);
     if (nodeHit) {
       const baseNodes =
@@ -2419,7 +2663,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         baseNodes.splice(nodeHit.index, 1);
         setDraftCurve({ noteId: nodeHit.note.id, nodes: baseNodes });
       } else {
-        setDraftCurve({ noteId: nodeHit.note.id, nodes: [] });
+        clearNoteCurve(nodeHit.note.id);
       }
       return;
     }
@@ -2522,7 +2766,9 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         ? 'pointer'
         : hoveredNode
           ? 'ns-resize'
-          : getToolCursorCss(tool);
+          : tool === 'draw' && hoveredCurveInsert
+            ? 'crosshair'
+            : getToolCursorCss(tool);
 
   return (
     <div
@@ -2770,8 +3016,15 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       {draftCurve && (() => {
         const dn = notes.find((n) => n.id === draftCurve.noteId);
         if (!dn) return null;
-        const rightX = clamp(timeToScreenX(dn.end) - 20, KEYBOARD_WIDTH + 8, viewport.width - 78);
-        const topY = clamp(midiToScreenY(dn.targetMidi) - Math.max(46, pxPerSemitone * 2.1), RULER_HEIGHT + 8, viewport.height - 60);
+        const bw = Math.max(12, (dn.end - dn.start) * pxPerSecond);
+        const nx1 = timeToScreenX(dn.start);
+        const lastX = draftCurve.nodes.length > 0 ? nx1 + draftCurve.nodes[draftCurve.nodes.length - 1].t * bw : timeToScreenX(dn.end);
+        let minY = midiToScreenY(dn.targetMidi);
+        for (const nd of draftCurve.nodes) {
+          minY = Math.min(minY, midiToScreenY(dn.targetMidi + nd.offset));
+        }
+        const rightX = clamp(lastX - 14, KEYBOARD_WIDTH + 8, viewport.width - 78);
+        const topY = clamp(minY - 40, RULER_HEIGHT + 8, viewport.height - 60);
         return (
           <div
             className="absolute z-30 flex items-center rounded-[3px] border border-[#23252c] bg-[#3a3c42]/95 shadow-xl overflow-hidden"

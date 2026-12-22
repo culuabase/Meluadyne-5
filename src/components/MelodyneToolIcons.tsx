@@ -67,9 +67,12 @@ export function MelodyneToolIcon({ id, className }: { id: ToolMode; className?: 
     case 'draw':
       return (
         <svg {...props}>
-          <path d="M18.6 3.4C19.8 2.2 21.8 4.2 20.6 5.4L12.6 13.4L10.6 11.4L18.6 3.4Z" fill="currentColor" fillOpacity={0.18} />
-          <path d="M11.6 12.4L9.2 14.8" strokeWidth={2.3} />
-          <path d="M9.6 14.4C7.2 14.2 5.4 15.6 4.8 18C4.4 19.3 3.9 20.1 3.2 20.8C5.2 20.6 7.4 20.2 8.7 18.8C10 17.5 10.2 15.8 9.6 14.4Z" fill="currentColor" stroke="none" />
+          <path d="M15.6 4.0L20.0 8.4L11.0 17.4L3.5 20.5L6.6 13.0L15.6 4.0Z" fill="currentColor" fillOpacity={0.16} />
+          <path d="M15.6 4.0C16.8 2.8 18.8 2.8 20.0 4.0C21.2 5.2 21.2 7.2 20.0 8.4" />
+          <path d="M13.8 5.8L18.2 10.2" />
+          <path d="M6.6 13.0L11.0 17.4" />
+          <path d="M5.2 16.4L3.5 20.5L7.6 18.8Z" fill="currentColor" stroke="none" />
+          <path d="M10.8 20.8C13.6 18.2 16.6 22.6 20.6 19.2" strokeWidth={1.65} />
         </svg>
       );
     case 'formant':

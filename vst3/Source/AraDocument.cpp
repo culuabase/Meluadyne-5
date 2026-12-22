@@ -5,18 +5,117 @@ constexpr uint32_t kStreamMagic = 0x4D4C4432; // 'MLD2'
 constexpr uint32_t kStreamVersion = 1;
 } // namespace
 
+std::vector<ToneBlobARAAudioSource::VisibleRange> ToneBlobARAAudioSource::collectVisibleRanges(int64_t maxSamples) const {
+    std::vector<VisibleRange> raw;
+    const double sr = getSampleRate() > 8000.0 ? getSampleRate() : 48000.0;
+    const int64_t limit = std::max<int64_t>(0, maxSamples);
+    if (limit <= 0) return raw;
+
+    const int64_t minLen = static_cast<int64_t>(sr * 0.02); // ignore tiny <20ms stubs
+    for (auto* mod : getAudioModifications()) {
+        if (mod == nullptr) continue;
+        for (auto* region : mod->getPlaybackRegions()) {
+            if (region == nullptr) continue;
+            const auto playRange = region->getSampleRange(sr);
+            const int64_t regLen = playRange.getLength();
+            if (regLen <= 0) continue;
+            const int64_t modStart = region->getStartInAudioModificationSamples();
+            const int64_t rStart = std::max<int64_t>(0, modStart);
+            const int64_t rEnd = std::min<int64_t>(limit, modStart + regLen);
+            if (rEnd - rStart >= minLen) {
+                raw.push_back({ rStart, rEnd });
+            }
+        }
+    }
+    if (raw.empty()) return raw;
+
+    std::sort(raw.begin(), raw.end(), [](const VisibleRange& a, const VisibleRange& b) {
+        return a.start < b.start || (a.start == b.start && a.end < b.end);
+    });
+    const int64_t mergeGap = static_cast<int64_t>(sr * 0.005); // merge touching 5ms seams only
+    std::vector<VisibleRange> merged;
+    merged.push_back(raw.front());
+    for (size_t i = 1; i < raw.size(); ++i) {
+        if (raw[i].start <= merged.back().end + mergeGap) {
+            merged.back().end = std::max(merged.back().end, raw[i].end);
+        } else {
+            merged.push_back(raw[i]);
+        }
+    }
+    return merged;
+}
+
+bool ToneBlobARAAudioSource::getVisibleTimeBounds(double& outStartSec, double& outEndSec) const noexcept {
+    const double sr = getSampleRate() > 8000.0 ? getSampleRate() : 48000.0;
+    const int64_t total = std::max<int64_t>(0, getSampleCount());
+    const auto ranges = collectVisibleRanges(total);
+    if (!ranges.empty()) {
+        outStartSec = static_cast<double>(ranges.front().start) / sr;
+        outEndSec = static_cast<double>(ranges.back().end) / sr;
+        return outEndSec > outStartSec;
+    }
+    if (!lastAnalyzedRanges.empty()) {
+        outStartSec = static_cast<double>(lastAnalyzedRanges.front().start) / sr;
+        outEndSec = static_cast<double>(lastAnalyzedRanges.back().end) / sr;
+        return outEndSec > outStartSec;
+    }
+    outStartSec = 0.0;
+    outEndSec = static_cast<double>(total) / sr;
+    return outEndSec > 0.0;
+}
+
+static std::vector<toneblob::NoteBlob> analyzeAudioSlice(const juce::AudioBuffer<float>& audioBuf,
+                                                         int64_t rStart, int64_t rEnd,
+                                                         double sr) {
+    const int64_t clampedStart = std::clamp<int64_t>(rStart, 0, audioBuf.getNumSamples());
+    const int64_t clampedEnd = std::clamp<int64_t>(rEnd, clampedStart, audioBuf.getNumSamples());
+    const int sliceLen = static_cast<int>(clampedEnd - clampedStart);
+    if (sliceLen < static_cast<int>(sr * 0.02)) return {};
+
+    std::vector<toneblob::NoteBlob> notes;
+    if (audioBuf.getNumChannels() >= 2) {
+        std::vector<float> mono(static_cast<size_t>(sliceLen));
+        const float* L = audioBuf.getReadPointer(0) + clampedStart;
+        const float* R = audioBuf.getReadPointer(1) + clampedStart;
+        for (int i = 0; i < sliceLen; ++i) mono[static_cast<size_t>(i)] = 0.5f * (L[i] + R[i]);
+        notes = toneblob::OfflinePitchEngine::analyzeOfflineClip(mono.data(), sliceLen, sr);
+    } else {
+        notes = toneblob::OfflinePitchEngine::analyzeOfflineClip(audioBuf.getReadPointer(0) + clampedStart, sliceLen, sr);
+    }
+    for (auto& b : notes) {
+        b.startSample += clampedStart;
+        b.endSample += clampedStart;
+        b.origStartSample += clampedStart;
+        b.origEndSample += clampedStart;
+    }
+    return notes;
+}
+
 void ToneBlobARAAudioSource::analyzeFromHost() {
     if (isAnalyzed || isAnalyzing) return;
     const auto numSamples = getSampleCount();
     const auto sr = getSampleRate();
     if (numSamples <= 0 || sr <= 0.0) return;
 
+    const auto maxCacheSamples = static_cast<int64_t>(sr * 300.0);
+    const int cacheSamples = static_cast<int>(std::min<int64_t>(numSamples, maxCacheSamples));
+
+    // Only analyze visible playback regions (trimmed/cut-out parts in Cubase are ignored!)
+    auto ranges = collectVisibleRanges(cacheSamples);
+    if (ranges.empty()) {
+        // Give Cubase ~2 seconds (at ~24Hz timer) to attach ARAPlaybackRegion objects before falling back
+        if (emptyRegionRetries < 48) {
+            ++emptyRegionRetries;
+            return;
+        }
+        const int64_t fallbackEnd = std::min<int64_t>(cacheSamples, static_cast<int64_t>(sr * 120.0));
+        ranges.push_back({ 0, fallbackEnd });
+    }
+
     isAnalyzing = true;
     juce::ARAAudioSourceReader reader(this);
 
     // Cache up to 5 minutes of audio in RAM so real-time Cubase playback never calls host reader on the audio thread!
-    const auto maxCacheSamples = static_cast<int64_t>(sr * 300.0);
-    const int cacheSamples = static_cast<int>(std::min<int64_t>(numSamples, maxCacheSamples));
     const bool readStereo = (reader.numChannels >= 2);
     auto audioBuf = std::make_shared<juce::AudioBuffer<float>>(readStereo ? 2 : 1, cacheSamples);
     audioBuf->clear();
@@ -24,21 +123,100 @@ void ToneBlobARAAudioSource::analyzeFromHost() {
     if (reader.read(audioBuf.get(), 0, cacheSamples, 0, true, readStereo)) {
         publishAudioSnapshot(audioBuf, sr);
 
-        // Analyze pitch from mono sum (up to 120 seconds so longer vocal takes are fully mapped)
-        const int analyzeSamples = static_cast<int>(std::min<int64_t>(cacheSamples, static_cast<int64_t>(sr * 120.0)));
-        if (readStereo) {
-            std::vector<float> mono(static_cast<size_t>(analyzeSamples));
-            const float* L = audioBuf->getReadPointer(0);
-            const float* R = audioBuf->getReadPointer(1);
-            for (int i = 0; i < analyzeSamples; ++i) mono[static_cast<size_t>(i)] = 0.5f * (L[i] + R[i]);
-            detectedNotes = toneblob::OfflinePitchEngine::analyzeOfflineClip(mono.data(), analyzeSamples, sr);
-        } else {
-            detectedNotes = toneblob::OfflinePitchEngine::analyzeOfflineClip(audioBuf->getReadPointer(0), analyzeSamples, sr);
+        std::vector<toneblob::NoteBlob> combined;
+        int64_t totalAnalyzed = 0;
+        const int64_t maxAnalyzeTotal = static_cast<int64_t>(sr * 120.0);
+        for (const auto& rg : ranges) {
+            if (totalAnalyzed >= maxAnalyzeTotal) break;
+            const int64_t allowedEnd = std::min<int64_t>(rg.end, rg.start + (maxAnalyzeTotal - totalAnalyzed));
+            auto sliceNotes = analyzeAudioSlice(*audioBuf, rg.start, allowedEnd, sr);
+            totalAnalyzed += std::max<int64_t>(0, allowedEnd - rg.start);
+            combined.insert(combined.end(), sliceNotes.begin(), sliceNotes.end());
         }
+        std::sort(combined.begin(), combined.end(), [](const auto& a, const auto& b) {
+            return a.startSample < b.startSample;
+        });
+
+        detectedNotes = std::move(combined);
+        lastAnalyzedRanges = std::move(ranges);
         isAnalyzed = true;
         publishNotesSnapshot();
     }
     isAnalyzing = false;
+}
+
+bool ToneBlobARAAudioSource::syncNotesToVisibleRanges() {
+    if (!isAnalyzed || isAnalyzing) return false;
+    const auto audioSnap = tryGetAudioSnapshot();
+    const double sr = getSampleRate() > 8000.0 ? getSampleRate() : 48000.0;
+    const int64_t limit = audioSnap != nullptr
+        ? static_cast<int64_t>(audioSnap->getNumSamples())
+        : std::max<int64_t>(0, getSampleCount());
+    if (limit <= 0) return false;
+
+    const auto nextRanges = collectVisibleRanges(limit);
+    if (nextRanges.empty() || nextRanges == lastAnalyzedRanges) return false;
+
+    const int64_t minKeepLen = static_cast<int64_t>(sr * 0.02);
+
+    // 1. Keep & clamp existing notes strictly inside the new visible regions (preserves user edits!)
+    std::vector<toneblob::NoteBlob> kept;
+    kept.reserve(detectedNotes.size());
+    for (auto b : detectedNotes) {
+        int64_t bestOverlap = 0;
+        int64_t bestStart = b.startSample;
+        int64_t bestEnd = b.endSample;
+        for (const auto& rg : nextRanges) {
+            const int64_t ovStart = std::max(b.startSample, rg.start);
+            const int64_t ovEnd = std::min(b.endSample, rg.end);
+            const int64_t ov = ovEnd - ovStart;
+            if (ov > bestOverlap) {
+                bestOverlap = ov;
+                bestStart = ovStart;
+                bestEnd = ovEnd;
+            }
+        }
+        if (bestOverlap >= minKeepLen) {
+            b.startSample = bestStart;
+            b.endSample = bestEnd;
+            b.origStartSample = std::clamp(b.origStartSample, bestStart, bestEnd);
+            b.origEndSample = std::clamp(b.origEndSample, b.origStartSample, bestEnd);
+            kept.push_back(std::move(b));
+        }
+    }
+
+    // 2. If user dragged a clip edge outward to reveal previously trimmed audio, analyze ONLY the newly exposed spans
+    if (audioSnap != nullptr && !lastAnalyzedRanges.empty()) {
+        std::vector<VisibleRange> newSpans;
+        for (const auto& rg : nextRanges) {
+            int64_t cursor = rg.start;
+            for (const auto& oldRg : lastAnalyzedRanges) {
+                if (oldRg.end <= cursor) continue;
+                if (oldRg.start >= rg.end) break;
+                if (oldRg.start > cursor) {
+                    newSpans.push_back({ cursor, std::min(rg.end, oldRg.start) });
+                }
+                cursor = std::max(cursor, oldRg.end);
+                if (cursor >= rg.end) break;
+            }
+            if (cursor < rg.end) {
+                newSpans.push_back({ cursor, rg.end });
+            }
+        }
+        for (const auto& sp : newSpans) {
+            if (sp.end - sp.start < minKeepLen) continue;
+            auto extra = analyzeAudioSlice(*audioSnap, sp.start, sp.end, sr);
+            kept.insert(kept.end(), extra.begin(), extra.end());
+        }
+    }
+
+    std::sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) {
+        return a.startSample < b.startSample;
+    });
+    detectedNotes = std::move(kept);
+    lastAnalyzedRanges = nextRanges;
+    publishNotesSnapshot();
+    return true;
 }
 
 void ToneBlobARAAudioSource::writeStateToStream(juce::ARAOutputStream& stream) const {
@@ -142,6 +320,7 @@ bool ToneBlobARAAudioSource::readStateFromStream(juce::ARAInputStream& stream) {
     }
     detectedNotes = std::move(loaded);
     toneblob::OfflinePitchEngine::stitchConnectedNotes(detectedNotes, getSampleRate(), false);
+    lastAnalyzedRanges = collectVisibleRanges(getSampleCount());
     isAnalyzed = true;
     publishNotesSnapshot();
     return true;

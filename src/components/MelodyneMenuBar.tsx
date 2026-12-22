@@ -204,50 +204,18 @@ export const MelodyneMenuBar: React.FC<MelodyneMenuBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Highlighted MeLửa-dyne studio wordmark with flame emphasis on "Lửa" */}
+      {/* Right: Classic MeLửa-dyne studio wordmark — red "Lửa" only */}
       <div className="flex items-center gap-1 pr-2 whitespace-nowrap shrink-0">
         <span
-          className={`inline-flex items-baseline font-display text-[12.5px] font-bold tracking-tight ${
-            isClassic ? 'text-[#1c1f24]' : 'text-[#f2f4f7]'
+          className={`font-display text-[12px] font-bold tracking-tight ${
+            isClassic ? 'text-[#242830]' : 'text-[#f2f4f7]'
           }`}
         >
-          <span>Me</span>
-          <span
-            className="inline-flex items-center gap-[1px] px-[2px] mx-[0.5px] font-extrabold tracking-tight"
-            style={{
-              backgroundImage: 'linear-gradient(180deg, #ffdf5d 0%, #ff7b1c 48%, #d9261c 100%)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-              filter: isClassic
-                ? 'drop-shadow(0 1px 0 rgba(180,45,10,0.22))'
-                : 'drop-shadow(0 0 6px rgba(255,115,24,0.65))',
-            }}
-          >
-            <svg width="10" height="12" viewBox="0 0 12 16" className="shrink-0 -mr-[1px] translate-y-[1px]" aria-hidden="true">
-              <defs>
-                <linearGradient id="mlFlameGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#ffe56e" />
-                  <stop offset="52%" stopColor="#ff7315" />
-                  <stop offset="100%" stopColor="#d9261c" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M6.4 0.5C6.8 3.2 9.4 4.8 9.8 8.3C10.1 11.4 8.3 14.3 5.9 14.8C3.2 15.3 1.2 13.0 1.4 9.8C1.6 7.4 3.1 6.0 3.7 4.4C3.9 5.6 4.6 6.2 5.0 6.2C4.5 3.9 5.3 1.9 6.4 0.5Z"
-                fill="url(#mlFlameGrad)"
-              />
-              <path
-                d="M6.1 7.4C6.9 8.7 7.6 9.8 7.5 11.3C7.4 12.6 6.6 13.5 5.6 13.6C4.5 13.6 3.8 12.6 4.0 11.1C4.2 9.8 5.2 8.7 6.1 7.4Z"
-                fill="#fff1a6"
-                fillOpacity="0.88"
-              />
-            </svg>
-            <span>Lửa</span>
-          </span>
-          <span>-dyne</span>
+          Me<span className={isClassic ? 'text-[#dc2626]' : 'text-[#ef4444]'}>Lửa</span>-dyne
         </span>
         <span
-          className={`text-[10.5px] font-semibold uppercase tracking-[0.06em] ${
-            isClassic ? 'text-[#c9531c]' : 'text-[#ff9248]'
+          className={`text-[11px] font-normal ${
+            isClassic ? 'text-[#555b66]' : 'text-[#8e96a6]'
           }`}
         >
           studio

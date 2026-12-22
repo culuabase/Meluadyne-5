@@ -246,7 +246,12 @@ private:
     std::vector<toneblob::CurveNode> draftCurveNodes;
     std::vector<toneblob::CurveNode> draftCurveBackup;
     int dragCurveNodeIndex = -1;
+    float dragCurveNodeStartOffset = 0.0f;
+    bool drawPendingAnchor = false;
     int hoveredCurveNodeIndex = -1;
+    int hoveredCurveInsertNote = -1;
+    float hoveredCurveInsertT = 0.0f;
+    float hoveredCurveInsertOff = 0.0f;
     int hoveredDraftBtn = 0; // 0=none, 1=cancel, 2=apply
 
     // Interactive Vibrato editor panel (matching web UI)

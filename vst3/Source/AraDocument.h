@@ -93,6 +93,16 @@ public:
         return cachedAudioSampleRate.load(std::memory_order_relaxed);
     }
 
+    struct VisibleRange {
+        int64_t start = 0;
+        int64_t end = 0;
+        bool operator==(const VisibleRange& o) const noexcept { return start == o.start && end == o.end; }
+    };
+
+    std::vector<VisibleRange> collectVisibleRanges(int64_t maxSamples) const;
+    bool getVisibleTimeBounds(double& outStartSec, double& outEndSec) const noexcept;
+    bool syncNotesToVisibleRanges();
+
     void analyzeFromHost();
     void writeStateToStream(juce::ARAOutputStream& stream) const;
     bool readStateFromStream(juce::ARAInputStream& stream);
@@ -102,6 +112,8 @@ private:
     NotesPtr notesSnapshot;
     AudioPtr audioSnapshot;
     std::atomic<double> cachedAudioSampleRate { 48000.0 };
+    std::vector<VisibleRange> lastAnalyzedRanges;
+    int emptyRegionRetries = 0;
 };
 
 class ToneBlobARAAudioModification : public juce::ARAAudioModification {

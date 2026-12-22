@@ -235,16 +235,30 @@ export function simplifyFreehandCurveToNodes(
     }
   };
 
-  let eps = 0.042;
+  let eps = 0.036;
   rdp(0, smooth.length - 1, eps);
+
+  // Also preserve distinct local extrema (peaks & troughs) for accurate Vovious vibrato/scoop control
+  for (let i = 1; i < smooth.length - 1; i++) {
+    const prev = smooth[i - 1].offset;
+    const curr = smooth[i].offset;
+    const next = smooth[i + 1].offset;
+    const isPeak = curr > prev && curr >= next;
+    const isValley = curr < prev && curr <= next;
+    if (isPeak || isValley) {
+      const prominence = Math.min(Math.abs(curr - prev), Math.abs(curr - next));
+      if (prominence >= 0.09) keep[i] = true;
+    }
+  }
+
   let indices = smooth.map((_, i) => i).filter((i) => keep[i]);
 
   // If stroke is very busy/long, tighten eps so it stays sparse and easy to drag like Vovious
-  if (indices.length > 16) {
+  if (indices.length > 18) {
     keep.fill(false);
     keep[0] = true;
     keep[smooth.length - 1] = true;
-    eps = 0.075;
+    eps = 0.07;
     rdp(0, smooth.length - 1, eps);
     indices = smooth.map((_, i) => i).filter((i) => keep[i]);
   }
