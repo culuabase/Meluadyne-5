@@ -91,6 +91,7 @@ public:
 
     float getDetectedMidi() const noexcept { return lastDetectedMidi; }
     float getTargetMidi() const noexcept { return lastTargetMidi; }
+    int getLatencySamples() const noexcept { return fixedDryDelay; }
     const std::vector<float>& getHistoryCurve() const noexcept { return midiHistory; }
 
     static float snapToScale(float midi, int keyRoot, ScaleType scale);

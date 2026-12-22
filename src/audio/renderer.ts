@@ -152,23 +152,21 @@ export function evaluateCustomCurveOffset(
 export function bakeVibratoToCurveNodes(note: PitchNote, vibrato: VibratoParams): CustomCurveNode[] {
   const onset = clamp(vibrato.onsetPct / 100, 0, 0.88);
   const tempNote = { id: note.id, start: note.start, end: note.end, vibrato };
-  const noteDur = Math.max(0.15, note.end - note.start);
-  const spanSec = noteDur * (1 - onset);
-  const halfCycles = Math.max(2, Math.min(24, Math.round(spanSec * vibrato.rateHz * 2)));
-
-  const nodes: CustomCurveNode[] = [{ t: onset, offset: 0 }];
-  // Place nodes at alternating peaks & troughs just like Vovious!
-  for (let i = 1; i <= halfCycles; i++) {
-    const frac = i / (halfCycles + 0.3);
-    const t = clamp(onset + frac * (1 - onset), onset + 0.01, 0.99);
-    const rawOffset = evaluateTailVibratoOffset(tempNote, t);
-    // Keep nodes cleanly aligned to turning points
-    nodes.push({ t, offset: Number(rawOffset.toFixed(3)) });
+  const raw: CustomCurveNode[] = [{ t: 0, offset: 0 }];
+  if (onset > 0.14) {
+    raw.push({ t: Number((onset * 0.5).toFixed(4)), offset: 0 });
   }
-  // Anchor end tail
-  const endOffset = evaluateTailVibratoOffset(tempNote, 0.995);
-  nodes.push({ t: 0.995, offset: Number(endOffset.toFixed(3)) });
-  return nodes;
+  raw.push({ t: Number(onset.toFixed(4)), offset: 0 });
+
+  const samples = 72;
+  for (let i = 1; i <= samples; i++) {
+    const u = i / samples;
+    const t = clamp(onset + (1 - onset) * u, 0, 1);
+    const rawOffset = clamp(evaluateTailVibratoOffset(tempNote, t), -6, 6);
+    raw.push({ t: Number(t.toFixed(4)), offset: Number(rawOffset.toFixed(3)) });
+  }
+  const simplified = simplifyFreehandCurveToNodes(raw);
+  return simplified.length >= 2 ? simplified : [{ t: onset, offset: 0 }, { t: 1, offset: 0 }];
 }
 
 /**
@@ -177,9 +175,16 @@ export function bakeVibratoToCurveNodes(note: PitchNote, vibrato: VibratoParams)
 export function simplifyFreehandCurveToNodes(
   rawPoints: CustomCurveNode[]
 ): CustomCurveNode[] {
-  if (rawPoints.length <= 2) return rawPoints;
-  // Sort by time and keep strictly increasing t
-  const sorted = [...rawPoints].sort((a, b) => a.t - b.t);
+  if (rawPoints.length === 0) return [];
+  // Always sort by time & clamp cleanly even for 1–3 point curves (fixes right-to-left 2-point drags!)
+  const sorted = [...rawPoints]
+    .map((p) => ({
+      t: Number(clamp(p.t, 0, 1).toFixed(4)),
+      offset: Number(clamp(p.offset, -6, 6).toFixed(3)),
+    }))
+    .sort((a, b) => a.t - b.t);
+  if (sorted.length <= 2) return sorted;
+
   const dedup: CustomCurveNode[] = [sorted[0]];
   for (let i = 1; i < sorted.length; i++) {
     const prev = dedup[dedup.length - 1];
@@ -238,7 +243,7 @@ export function simplifyFreehandCurveToNodes(
   let eps = 0.036;
   rdp(0, smooth.length - 1, eps);
 
-  // Also preserve distinct local extrema (peaks & troughs) for accurate Vovious vibrato/scoop control
+  // Also preserve distinct local extrema (peaks & troughs >= 14¢) for accurate Vovious vibrato/scoop control
   for (let i = 1; i < smooth.length - 1; i++) {
     const prev = smooth[i - 1].offset;
     const curr = smooth[i].offset;
@@ -247,7 +252,7 @@ export function simplifyFreehandCurveToNodes(
     const isValley = curr < prev && curr <= next;
     if (isPeak || isValley) {
       const prominence = Math.min(Math.abs(curr - prev), Math.abs(curr - next));
-      if (prominence >= 0.09) keep[i] = true;
+      if (prominence >= 0.14) keep[i] = true;
     }
   }
 
@@ -897,8 +902,8 @@ export function renderEditedAudioBuffer(
           while (synPos < noteOutLen) {
             const tNorm = noteOutLen > 1 ? clamp(synPos / (noteOutLen - 1), 0, 1) : 0;
             const rawShift = evaluateNotePitchOffset(note, tNorm, prevNote, nextNote);
-            // Smooth rapid frame-to-frame pitch jitter gently so extreme shifts stay silky
-            const semitoneShift = clamp(lastShift * 0.15 + rawShift * 0.85, -24, 24);
+            // Smooth rapid frame-to-frame pitch jitter gently so shifts stay silky without stepping/stutter
+            const semitoneShift = clamp(lastShift * 0.28 + rawShift * 0.72, -24, 24);
             lastShift = semitoneShift;
             const pitchRatio = Math.pow(2, semitoneShift / 12);
 
@@ -986,9 +991,9 @@ export function renderEditedAudioBuffer(
       }
     }
 
-    // Smooth raised-cosine crossfade envelope + subtle natural vibrato amplitude swell
+    // Smooth raised-cosine crossfade envelope (min 4ms) prevents boundary clicks/stutter
     const fadeSamples = Math.max(
-      16,
+      Math.round(sr * 0.004),
       Math.min(Math.floor(noteOutLen * 0.25), Math.round((note.transitionMs / 1000) * sr))
     );
     for (let i = 0; i < noteOutLen; i++) {

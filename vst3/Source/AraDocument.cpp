@@ -91,6 +91,49 @@ static std::vector<toneblob::NoteBlob> analyzeAudioSlice(const juce::AudioBuffer
     return notes;
 }
 
+static std::vector<float> sliceFloatSeries(const std::vector<float>& src, float t0, float t1) {
+    if (src.size() < 2 || (t0 <= 0.001f && t1 >= 0.999f)) return src;
+    const float span = std::max(0.01f, t1 - t0);
+    const size_t outCount = std::clamp<size_t>(static_cast<size_t>(std::lround(static_cast<double>(src.size()) * span)), 8, src.size());
+    std::vector<float> out(outCount);
+    const float maxIdx = static_cast<float>(src.size() - 1);
+    for (size_t i = 0; i < outCount; ++i) {
+        const float u = (outCount > 1) ? static_cast<float>(i) / static_cast<float>(outCount - 1) : 0.0f;
+        const float tn = std::clamp(t0 + span * u, 0.0f, 1.0f);
+        const float pos = tn * maxIdx;
+        const size_t i0 = std::min<size_t>(static_cast<size_t>(pos), src.size() - 1);
+        const size_t i1 = std::min<size_t>(i0 + 1, src.size() - 1);
+        const float frac = pos - static_cast<float>(i0);
+        out[i] = src[i0] + (src[i1] - src[i0]) * frac;
+    }
+    return out;
+}
+
+static std::vector<toneblob::CurveNode> remapCurveToSubrange(const std::vector<toneblob::CurveNode>& curve, float t0, float t1) {
+    if (curve.size() < 2 || (t0 <= 0.001f && t1 >= 0.999f)) return curve;
+    const float span = std::max(0.01f, t1 - t0);
+    std::vector<toneblob::CurveNode> out;
+
+    bool hit0 = false, hit1 = false;
+    const float off0 = toneblob::OfflinePitchEngine::evaluateCustomCurve(curve, t0, hit0);
+    const float off1 = toneblob::OfflinePitchEngine::evaluateCustomCurve(curve, t1, hit1);
+    if (!hit0 || !hit1) return {};
+
+    bool hasZero = false;
+    bool hasOne = false;
+    for (const auto& nd : curve) {
+        if (nd.t < t0 - 1e-4f || nd.t > t1 + 1e-4f) continue;
+        const float nt = std::clamp((nd.t - t0) / span, 0.0f, 1.0f);
+        if (nt <= 0.005f) hasZero = true;
+        if (nt >= 0.995f) hasOne = true;
+        out.push_back({ nt, std::clamp(nd.offset, -6.0f, 6.0f) });
+    }
+    if (!hasZero) out.insert(out.begin(), { 0.0f, std::clamp(off0, -6.0f, 6.0f) });
+    if (!hasOne) out.push_back({ 1.0f, std::clamp(off1, -6.0f, 6.0f) });
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+    return out.size() >= 2 ? out : std::vector<toneblob::CurveNode>{};
+}
+
 void ToneBlobARAAudioSource::analyzeFromHost() {
     if (isAnalyzed || isAnalyzing) return;
     const auto numSamples = getSampleCount();
@@ -100,8 +143,8 @@ void ToneBlobARAAudioSource::analyzeFromHost() {
     const auto maxCacheSamples = static_cast<int64_t>(sr * 300.0);
     const int cacheSamples = static_cast<int>(std::min<int64_t>(numSamples, maxCacheSamples));
 
-    // Only analyze visible playback regions (trimmed/cut-out parts in Cubase are ignored!)
-    auto ranges = collectVisibleRanges(cacheSamples);
+    // Only analyze visible playback regions across the FULL source length (never confuse past-5-min clips with empty!)
+    auto ranges = collectVisibleRanges(numSamples);
     if (ranges.empty()) {
         // Give Cubase ~2 seconds (at ~24Hz timer) to attach ARAPlaybackRegion objects before falling back
         if (emptyRegionRetries < 48) {
@@ -129,9 +172,32 @@ void ToneBlobARAAudioSource::analyzeFromHost() {
         for (const auto& rg : ranges) {
             if (totalAnalyzed >= maxAnalyzeTotal) break;
             const int64_t allowedEnd = std::min<int64_t>(rg.end, rg.start + (maxAnalyzeTotal - totalAnalyzed));
-            auto sliceNotes = analyzeAudioSlice(*audioBuf, rg.start, allowedEnd, sr);
-            totalAnalyzed += std::max<int64_t>(0, allowedEnd - rg.start);
-            combined.insert(combined.end(), sliceNotes.begin(), sliceNotes.end());
+            if (rg.start < cacheSamples) {
+                const int64_t cachedEnd = std::min<int64_t>(allowedEnd, cacheSamples);
+                auto sliceNotes = analyzeAudioSlice(*audioBuf, rg.start, cachedEnd, sr);
+                totalAnalyzed += std::max<int64_t>(0, cachedEnd - rg.start);
+                combined.insert(combined.end(), sliceNotes.begin(), sliceNotes.end());
+            }
+            if (allowedEnd > cacheSamples && totalAnalyzed < maxAnalyzeTotal) {
+                const int64_t extStart = std::max<int64_t>(rg.start, cacheSamples);
+                const int64_t extEnd = std::min<int64_t>(allowedEnd, extStart + (maxAnalyzeTotal - totalAnalyzed));
+                const int extLen = static_cast<int>(extEnd - extStart);
+                if (extLen >= static_cast<int>(sr * 0.02)) {
+                    juce::AudioBuffer<float> extBuf(readStereo ? 2 : 1, extLen);
+                    extBuf.clear();
+                    if (reader.read(&extBuf, 0, extLen, extStart, true, readStereo)) {
+                        auto extNotes = analyzeAudioSlice(extBuf, 0, extLen, sr);
+                        for (auto& nb : extNotes) {
+                            nb.startSample += extStart;
+                            nb.endSample += extStart;
+                            nb.origStartSample += extStart;
+                            nb.origEndSample += extStart;
+                        }
+                        totalAnalyzed += extLen;
+                        combined.insert(combined.end(), extNotes.begin(), extNotes.end());
+                    }
+                }
+            }
         }
         std::sort(combined.begin(), combined.end(), [](const auto& a, const auto& b) {
             return a.startSample < b.startSample;
@@ -149,26 +215,27 @@ bool ToneBlobARAAudioSource::syncNotesToVisibleRanges() {
     if (!isAnalyzed || isAnalyzing) return false;
     const auto audioSnap = tryGetAudioSnapshot();
     const double sr = getSampleRate() > 8000.0 ? getSampleRate() : 48000.0;
-    const int64_t limit = audioSnap != nullptr
-        ? static_cast<int64_t>(audioSnap->getNumSamples())
-        : std::max<int64_t>(0, getSampleCount());
-    if (limit <= 0) return false;
+    const int64_t totalSrc = std::max<int64_t>(0, getSampleCount());
+    const int64_t cacheLimit = audioSnap != nullptr ? static_cast<int64_t>(audioSnap->getNumSamples()) : totalSrc;
+    if (totalSrc <= 0) return false;
 
-    const auto nextRanges = collectVisibleRanges(limit);
+    const auto nextRanges = collectVisibleRanges(totalSrc);
     if (nextRanges.empty() || nextRanges == lastAnalyzedRanges) return false;
 
     const int64_t minKeepLen = static_cast<int64_t>(sr * 0.02);
 
-    // 1. Keep & clamp existing notes strictly inside the new visible regions (preserves user edits!)
+    // 1. Keep & clamp existing notes strictly inside the new visible regions (preserves user edits & slices curves proportionally!)
     std::vector<toneblob::NoteBlob> kept;
     kept.reserve(detectedNotes.size());
     for (auto b : detectedNotes) {
+        const int64_t origStart = b.startSample;
+        const int64_t origEnd = b.endSample;
         int64_t bestOverlap = 0;
-        int64_t bestStart = b.startSample;
-        int64_t bestEnd = b.endSample;
+        int64_t bestStart = origStart;
+        int64_t bestEnd = origEnd;
         for (const auto& rg : nextRanges) {
-            const int64_t ovStart = std::max(b.startSample, rg.start);
-            const int64_t ovEnd = std::min(b.endSample, rg.end);
+            const int64_t ovStart = std::max(origStart, rg.start);
+            const int64_t ovEnd = std::min(origEnd, rg.end);
             const int64_t ov = ovEnd - ovStart;
             if (ov > bestOverlap) {
                 bestOverlap = ov;
@@ -177,6 +244,16 @@ bool ToneBlobARAAudioSource::syncNotesToVisibleRanges() {
             }
         }
         if (bestOverlap >= minKeepLen) {
+            if (bestStart > origStart || bestEnd < origEnd) {
+                const double origLen = std::max<double>(1.0, static_cast<double>(origEnd - origStart));
+                const float t0 = std::clamp(static_cast<float>((bestStart - origStart) / origLen), 0.0f, 0.99f);
+                const float t1 = std::clamp(static_cast<float>((bestEnd - origStart) / origLen), t0 + 0.01f, 1.0f);
+                b.contour = sliceFloatSeries(b.contour, t0, t1);
+                b.envPeaks = sliceFloatSeries(b.envPeaks, t0, t1);
+                if (b.customCurve.size() >= 2) {
+                    b.customCurve = remapCurveToSubrange(b.customCurve, t0, t1);
+                }
+            }
             b.startSample = bestStart;
             b.endSample = bestEnd;
             b.origStartSample = std::clamp(b.origStartSample, bestStart, bestEnd);
@@ -204,8 +281,9 @@ bool ToneBlobARAAudioSource::syncNotesToVisibleRanges() {
             }
         }
         for (const auto& sp : newSpans) {
-            if (sp.end - sp.start < minKeepLen) continue;
-            auto extra = analyzeAudioSlice(*audioSnap, sp.start, sp.end, sr);
+            const int64_t spEnd = std::min<int64_t>(sp.end, cacheLimit);
+            if (spEnd - sp.start < minKeepLen) continue;
+            auto extra = analyzeAudioSlice(*audioSnap, sp.start, spEnd, sr);
             kept.insert(kept.end(), extra.begin(), extra.end());
         }
     }
@@ -316,7 +394,9 @@ bool ToneBlobARAAudioSource::readStateFromStream(juce::ARAInputStream& stream) {
         const int en = std::clamp(in.readInt(), 0, 512);
         b.envPeaks.resize(static_cast<size_t>(en));
         for (int k = 0; k < en; ++k) b.envPeaks[static_cast<size_t>(k)] = in.readFloat();
-        loaded.push_back(std::move(b));
+        if (!b.isSibilant) {
+            loaded.push_back(std::move(b));
+        }
     }
     detectedNotes = std::move(loaded);
     toneblob::OfflinePitchEngine::stitchConnectedNotes(detectedNotes, getSampleRate(), false);
@@ -437,6 +517,7 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             if (tbSrc != nullptr) {
                 activeSource = tbSrc;
                 cachedSourcePtr = tbSrc;
+                tbSrc->lastHostPlaying.store(isHostPlaying, std::memory_order_relaxed);
                 if (bpmOpt.hasValue() && *bpmOpt > 20.0) {
                     tbSrc->lastHostBpm.store(*bpmOpt, std::memory_order_relaxed);
                 }
@@ -482,22 +563,49 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             tempRegionBuffer.clear(0, count);
             bool gotAudio = false;
 
-            // Fast lock-free path: read directly from RAM-cached AudioBuffer (guaranteed to play in Cubase!)
+            // Fast lock-free path: read directly from RAM-cached AudioBuffer (with cubic resampling when srcSr != hostSr!)
+            const bool needResample = std::abs(srRatio - 1.0) > 1.0e-4;
             if (cachedAudio != nullptr && tbSrc != nullptr && srcSamplePos >= 0
                 && srcSamplePos < cachedAudio->getNumSamples()) {
                 const int cachedCh = cachedAudio->getNumChannels();
-                const int64_t avail = std::max<int64_t>(0, cachedAudio->getNumSamples() - srcSamplePos);
-                const int toCopy = static_cast<int>(std::min<int64_t>(count, avail));
-                if (toCopy > 0) {
-                    const float* L = cachedAudio->getReadPointer(0) + srcSamplePos;
-                    float* dst = tempRegionBuffer.getWritePointer(0);
-                    if (cachedCh >= 2) {
-                        const float* R = cachedAudio->getReadPointer(1) + srcSamplePos;
-                        for (int i = 0; i < toCopy; ++i) dst[i] = 0.5f * (L[i] + R[i]);
-                    } else {
-                        std::copy(L, L + toCopy, dst);
+                const int64_t cacheLen = cachedAudio->getNumSamples();
+                const float* L0 = cachedAudio->getReadPointer(0);
+                const float* R0 = cachedCh >= 2 ? cachedAudio->getReadPointer(1) : nullptr;
+                float* dst = tempRegionBuffer.getWritePointer(0);
+                if (!needResample) {
+                    const int64_t avail = std::max<int64_t>(0, cacheLen - srcSamplePos);
+                    const int toCopy = static_cast<int>(std::min<int64_t>(count, avail));
+                    if (toCopy > 0) {
+                        const float* L = L0 + srcSamplePos;
+                        if (R0 != nullptr) {
+                            const float* R = R0 + srcSamplePos;
+                            for (int i = 0; i < toCopy; ++i) dst[i] = 0.5f * (L[i] + R[i]);
+                        } else {
+                            std::copy(L, L + toCopy, dst);
+                        }
+                        gotAudio = true;
                     }
-                    gotAudio = true;
+                } else {
+                    auto readMono = [&](int64_t idx) noexcept -> float {
+                        const int64_t ci = std::clamp<int64_t>(idx, 0, cacheLen - 1);
+                        return R0 != nullptr ? 0.5f * (L0[ci] + R0[ci]) : L0[ci];
+                    };
+                    for (int i = 0; i < count; ++i) {
+                        const double fPos = static_cast<double>(srcSamplePos) + static_cast<double>(i) * srRatio;
+                        if (fPos >= static_cast<double>(cacheLen)) break;
+                        const int64_t i1 = static_cast<int64_t>(fPos);
+                        const float t = static_cast<float>(fPos - static_cast<double>(i1));
+                        const float v0 = readMono(i1 - 1);
+                        const float v1 = readMono(i1);
+                        const float v2 = readMono(i1 + 1);
+                        const float v3 = readMono(i1 + 2);
+                        const float c0 = v1;
+                        const float c1 = 0.5f * (v2 - v0);
+                        const float c2 = v0 - 2.5f * v1 + 2.0f * v2 - 0.5f * v3;
+                        const float c3 = 0.5f * (v3 - v0) + 1.5f * (v1 - v2);
+                        dst[i] = ((c3 * t + c2) * t + c1) * t + c0;
+                        gotAudio = true;
+                    }
                 }
             }
 
@@ -531,7 +639,7 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                 float noteFormant = 0.0f;
                 float noteGain = 0.0f;
                 if (tbSrc != nullptr && cachedNotes != nullptr && !localParams.bypassed) {
-                    const int64_t subMid = srcSamplePos + off + subLen / 2;
+                    const int64_t subMid = srcSamplePos + static_cast<int64_t>(std::llround((off + subLen * 0.5) * srRatio));
                     toneblob::OfflinePitchEngine::evaluateClipCorrectionAt(*cachedNotes, subMid, srcSr,
                                                                            noteShift, noteFormant, noteGain);
                 }
@@ -571,14 +679,17 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             seenAuditionSeq = seq;
             const int nextMode = activeSource->auditionMode.load(std::memory_order_relaxed);
             const bool startingFresh = (activeAuditionMode == 0 && nextMode != 0);
+            const int64_t nextStart = activeSource->auditionStartSample.load(std::memory_order_relaxed);
+            const bool jumpedOrNewNote = startingFresh || activeAuditionMode == 0 || nextMode == 1
+                || std::abs(nextStart - auditionCursor) > 512;
             activeAuditionMode = nextMode;
-            auditionCursor = activeSource->auditionStartSample.load(std::memory_order_relaxed);
+            auditionCursor = nextStart;
             auditionEnd = activeSource->auditionEndSample.load(std::memory_order_relaxed);
             auditionShift = activeSource->auditionShiftSemi.load(std::memory_order_relaxed);
             auditionFormant = activeSource->auditionFormant.load(std::memory_order_relaxed);
             auditionGainDb = activeSource->auditionGainDb.load(std::memory_order_relaxed);
             auditionTotalLen = static_cast<int>(std::max<int64_t>(1, auditionEnd - auditionCursor));
-            if (startingFresh || activeAuditionMode == 0) {
+            if (jumpedOrNewNote) {
                 auditionEngine.reset();
                 if (activeAuditionMode == 0 && std::abs(lastAuditionSample) > 1e-5f) {
                     const int fadeLen = std::min(numSamples, 128);
@@ -594,7 +705,14 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
 
-        // Independent Melodyne-style playbar: never auto-stop when Cubase host transport plays or stops.
+        // Smart Vovious-style transport: if host starts playing while Solo is OFF, yield immediately so two voices never overlap.
+        if (isHostPlaying && activeAuditionMode == 2 && !activeSource->editorSoloMode.load(std::memory_order_relaxed)) {
+            activeAuditionMode = 0;
+            activeSource->auditionMode.store(0, std::memory_order_relaxed);
+            activeSource->auditionActiveFlag.store(false, std::memory_order_relaxed);
+            auditionEngine.reset();
+            lastAuditionSample = 0.0f;
+        }
         if (activeAuditionMode != 0 && numSamples <= tempAuditionBuffer.getNumSamples()) {
             const int64_t cacheLen = (cachedAudio != nullptr) ? cachedAudio->getNumSamples() : 0;
             if (auditionCursor >= auditionEnd) {
@@ -616,41 +734,77 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                 auditionEngine.reset();
                 lastAuditionSample = 0.0f;
             } else {
-                const int avail = static_cast<int>(std::min<int64_t>(numSamples, std::min(auditionEnd, cacheLen) - auditionCursor));
+                const double audSrcSr = activeSource->getCachedAudioSampleRate() > 8000.0
+                    ? activeSource->getCachedAudioSampleRate() : currentSampleRate;
+                const double audRatio = audSrcSr / currentSampleRate;
+                const bool audResample = std::abs(audRatio - 1.0) > 1.0e-4;
+                const int64_t maxOutFromSrc = static_cast<int64_t>(
+                    std::ceil(static_cast<double>(std::max<int64_t>(0, std::min(auditionEnd, cacheLen) - auditionCursor)) / audRatio)
+                );
+                const int avail = static_cast<int>(std::min<int64_t>(numSamples, std::max<int64_t>(0, maxOutFromSrc)));
                 if (avail > 0) {
-                    const float* L = cachedAudio->getReadPointer(0) + auditionCursor;
+                    const float* L0 = cachedAudio->getReadPointer(0);
+                    const float* R0 = cachedAudio->getNumChannels() >= 2 ? cachedAudio->getReadPointer(1) : nullptr;
                     float* dst = tempAuditionBuffer.getWritePointer(0);
-                    if (cachedAudio->getNumChannels() >= 2) {
-                        const float* R = cachedAudio->getReadPointer(1) + auditionCursor;
-                        for (int i = 0; i < avail; ++i) dst[i] = 0.5f * (L[i] + R[i]);
+                    if (!audResample) {
+                        const float* L = L0 + auditionCursor;
+                        if (R0 != nullptr) {
+                            const float* R = R0 + auditionCursor;
+                            for (int i = 0; i < avail; ++i) dst[i] = 0.5f * (L[i] + R[i]);
+                        } else {
+                            std::copy(L, L + avail, dst);
+                        }
                     } else {
-                        std::copy(L, L + avail, dst);
+                        auto readAudMono = [&](int64_t idx) noexcept -> float {
+                            const int64_t ci = std::clamp<int64_t>(idx, 0, cacheLen - 1);
+                            return R0 != nullptr ? 0.5f * (L0[ci] + R0[ci]) : L0[ci];
+                        };
+                        for (int i = 0; i < avail; ++i) {
+                            const double fPos = static_cast<double>(auditionCursor) + static_cast<double>(i) * audRatio;
+                            const int64_t i1 = static_cast<int64_t>(fPos);
+                            const float t = static_cast<float>(fPos - static_cast<double>(i1));
+                            const float v0 = readAudMono(i1 - 1);
+                            const float v1 = readAudMono(i1);
+                            const float v2 = readAudMono(i1 + 1);
+                            const float v3 = readAudMono(i1 + 2);
+                            const float c0 = v1;
+                            const float c1 = 0.5f * (v2 - v0);
+                            const float c2 = v0 - 2.5f * v1 + 2.0f * v2 - 0.5f * v3;
+                            const float c3 = 0.5f * (v3 - v0) + 1.5f * (v1 - v2);
+                            dst[i] = ((c3 * t + c2) * t + c1) * t + c0;
+                        }
                     }
 
-                    // Gentle fade-in & fade-out envelope so note clicks never pop
+                    // Silky raised-cosine fade-in & fade-out envelope so note audition never clicks
                     const int64_t startPos = activeSource->auditionStartSample.load(std::memory_order_relaxed);
                     const int fadeLen = std::min(256, std::max(32, auditionTotalLen / 8));
                     for (int i = 0; i < avail; ++i) {
-                        const int64_t posFromStart = (auditionCursor + i) - startPos;
-                        const int64_t posFromEnd = auditionEnd - (auditionCursor + i);
+                        const int64_t srcPosI = auditionCursor + static_cast<int64_t>(std::llround(i * audRatio));
+                        const int64_t posFromStart = srcPosI - startPos;
+                        const int64_t posFromEnd = auditionEnd - srcPosI;
                         float env = 1.0f;
-                        if (posFromStart < fadeLen) env *= static_cast<float>(std::max<int64_t>(0, posFromStart)) / static_cast<float>(fadeLen);
-                        if (posFromEnd < fadeLen) env *= static_cast<float>(std::max<int64_t>(0, posFromEnd)) / static_cast<float>(fadeLen);
+                        if (posFromStart < fadeLen) {
+                            const float u = static_cast<float>(std::max<int64_t>(0, posFromStart)) / static_cast<float>(fadeLen);
+                            env *= 0.5f - 0.5f * std::cos(u * juce::MathConstants<float>::pi);
+                        }
+                        if (posFromEnd < fadeLen) {
+                            const float u = static_cast<float>(std::max<int64_t>(0, posFromEnd)) / static_cast<float>(fadeLen);
+                            env *= 0.5f - 0.5f * std::cos(u * juce::MathConstants<float>::pi);
+                        }
                         dst[i] *= env;
                     }
 
                     if (activeAuditionMode == 2) {
                         activeSource->previewPlayheadSample.store(auditionCursor, std::memory_order_relaxed);
-                        const double srcSr = activeSource->getCachedAudioSampleRate();
-                        constexpr int kSubBlock = 128;
+                        constexpr int kSubBlock = 64;
                         for (int off = 0; off < avail; off += kSubBlock) {
                             const int subLen = std::min(kSubBlock, avail - off);
                             float useShift = 0.0f;
                             float useFormant = 0.0f;
                             float useGain = 0.0f;
                             if (cachedNotes != nullptr && !localParams.bypassed) {
-                                const int64_t subMid = auditionCursor + off + subLen / 2;
-                                toneblob::OfflinePitchEngine::evaluateClipCorrectionAt(*cachedNotes, subMid, srcSr,
+                                const int64_t subMid = auditionCursor + static_cast<int64_t>(std::llround((off + subLen * 0.5) * audRatio));
+                                toneblob::OfflinePitchEngine::evaluateClipCorrectionAt(*cachedNotes, subMid, audSrcSr,
                                                                                        useShift, useFormant, useGain);
                             }
                             auditionEngine.process(dst + off, subLen, localParams, true, useShift, useFormant, useGain);
@@ -663,7 +817,10 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                     for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
                         buffer.addFrom(ch, 0, tempAuditionBuffer, 0, 0, avail);
                     }
-                    auditionCursor += (activeAuditionMode == 2 && avail < numSamples) ? numSamples : avail;
+                    const int64_t advanceSrc = static_cast<int64_t>(std::llround(
+                        static_cast<double>((activeAuditionMode == 2 && avail < numSamples) ? numSamples : avail) * audRatio
+                    ));
+                    auditionCursor += std::max<int64_t>(1, advanceSrc);
                 }
             }
         }

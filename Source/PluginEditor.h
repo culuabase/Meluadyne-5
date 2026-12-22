@@ -138,6 +138,18 @@ private:
     juce::Rectangle<float> getShortcutRowRect(int index) const noexcept;
     juce::Rectangle<float> getShortcutFooterBtnRect(int index) const noexcept;
     void paintShortcutsPanel(juce::Graphics& g) const;
+    void openAppearancePanel();
+    void applyAppearancePreset(int presetIdx);
+    void resetAppearanceSettings();
+    juce::Colour adjustBgColour(juce::Colour c, bool isClassic) const noexcept;
+    juce::Colour adjustNoteColour(juce::Colour c) const noexcept;
+    float adjustGridAlpha(float baseAlpha) const noexcept;
+    juce::Rectangle<float> getAppearancePanelBounds() const noexcept;
+    juce::Rectangle<float> getAppearancePresetRect(int index) const noexcept;
+    juce::Rectangle<float> getAppearanceSwatchRect(int index) const noexcept;
+    juce::Rectangle<float> getAppearanceSliderRect(int index) const noexcept;
+    juce::Rectangle<float> getAppearanceFooterBtnRect(int index) const noexcept;
+    void paintAppearancePanel(juce::Graphics& g) const;
     void drawToolIcon(juce::Graphics& g, ToolMode t, juce::Rectangle<float> r, juce::Colour col,
                       float strokeBoost = 0.0f) const;
     void drawOrganicBlobPath(juce::Path& path, float x, float width, float cy, float maxHalfH,
@@ -177,6 +189,7 @@ private:
     juce::Rectangle<float> getTrackToggleRect() const noexcept;
     juce::Rectangle<float> getPlayToggleRect() const noexcept;
     juce::Rectangle<float> getAuditionToggleRect() const noexcept;
+    juce::Rectangle<float> getSoloToggleRect() const noexcept;
     juce::Rectangle<float> getMacroBtnRect(int index) const noexcept;
     void auditionNoteAt(int index, bool force = false) const noexcept;
     void toggleEditorPlayback();
@@ -218,6 +231,7 @@ private:
     bool isBypassed = false;
     bool snapToScale = true;
     bool noteAuditionEnabled = true;
+    bool soloMode = false;
     bool showOriginalNotes = true;
     bool isCompactWidth = false;
 
@@ -287,6 +301,20 @@ private:
     int hoveredShortcutIdx = -1;
     int hoveredShortcutBtn = -1; // 0=reset, 1=close
 
+    // Appearance & Colors panel (persisted via juce::PropertiesFile)
+    bool appearancePanelOpen = false;
+    int appearancePresetIdx = 0; // 0..5, -1 = custom
+    float bgBrightness = 0.0f;      // -40 .. +40 (%)
+    float bgContrast = 100.0f;      //  50 .. 160 (%)
+    float bgHue = 220.0f;           //   0 .. 360 (deg)
+    float bgTint = 0.0f;            //   0 .. 100 (%)
+    float noteHue = 0.0f;           // -180 .. +180 (deg)
+    float noteBrightness = 100.0f;  //  60 .. 140 (%)
+    float noteContrast = 100.0f;    //  60 .. 160 (%)
+    float noteSaturation = 100.0f;  //  30 .. 160 (%)
+    int activeAppearanceSlider = -1;
+    int hoveredAppearanceBtn = -1;  // 0..5 presets, 10..15 swatches, 20=reset, 21=close
+
     // Right-click hold-drag-release palette
     bool paletteOpen = false;
     bool paletteDragged = false;
@@ -320,6 +348,7 @@ private:
         VibSlider,
         PitchSlider,
         LevelSlider,
+        AppearanceSlider,
         Pan,
         ZoomDrag,
         CornerZoom,
@@ -381,6 +410,7 @@ private:
     int lastTimerBpm = -1;
     size_t lastTimerNoteCount = 0;
     bool lastTimerAudition = false;
+    bool lastTimerHostPlaying = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ToneBlobAudioProcessorEditor)
 };

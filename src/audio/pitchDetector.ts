@@ -243,6 +243,45 @@ export function recomputeNoteSlice(
       ? slicePeaks(0, clampedRatio, buckets)
       : slicePeaks(clampedRatio, 1, buckets);
 
+    let customCurve = undefined;
+    if (sourceNote.customCurve && sourceNote.customCurve.length >= 2) {
+      const sorted = [...sourceNote.customCurve].sort((a, b) => a.t - b.t);
+      const t0 = isLeft ? 0 : clampedRatio;
+      const t1 = isLeft ? clampedRatio : 1;
+      const cSpan = Math.max(0.01, t1 - t0);
+      const evalCos = (tNorm: number): number | null => {
+        if (tNorm < sorted[0].t || tNorm > sorted[sorted.length - 1].t) return null;
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const a = sorted[i];
+          const b = sorted[i + 1];
+          if (tNorm >= a.t && tNorm <= b.t) {
+            const u = (tNorm - a.t) / Math.max(1e-5, b.t - a.t);
+            const s = 0.5 - 0.5 * Math.cos(u * Math.PI);
+            return a.offset + (b.offset - a.offset) * s;
+          }
+        }
+        return sorted[sorted.length - 1].offset;
+      };
+      const sliced: Array<{ t: number; offset: number }> = [];
+      const b0 = evalCos(t0);
+      const b1 = evalCos(t1);
+      if (b0 !== null) {
+        sliced.push({ t: 0, offset: Number(Math.max(-6, Math.min(6, b0 - avgDelta)).toFixed(3)) });
+      }
+      for (const nd of sorted) {
+        if (nd.t <= t0 + 0.005 || nd.t >= t1 - 0.005) continue;
+        const nt = Math.max(0, Math.min(1, (nd.t - t0) / cSpan));
+        sliced.push({
+          t: Number(nt.toFixed(4)),
+          offset: Number(Math.max(-6, Math.min(6, nd.offset - avgDelta)).toFixed(3)),
+        });
+      }
+      if (b1 !== null) {
+        sliced.push({ t: 1, offset: Number(Math.max(-6, Math.min(6, b1 - avgDelta)).toFixed(3)) });
+      }
+      if (sliced.length >= 2) customCurve = sliced;
+    }
+
     return {
       ...sourceNote,
       id: `${sourceNote.id}_${isLeft ? 'a' : 'b'}_${Math.floor(Math.random() * 10000)}`,
@@ -254,6 +293,7 @@ export function recomputeNoteSlice(
       targetMidi: sourceNote.targetMidi + avgDelta,
       contour: normalizedContour,
       waveformPeaks,
+      customCurve,
     };
   };
 
@@ -467,115 +507,15 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     };
   });
 
-  // Preserve unvoiced / breathy / sibilant regions with real audio energy so NO vocal sound gets dropped
-  const isTimeCovered = (t: number) => notes.some((n) => t >= n.origStart - 0.015 && t <= n.origEnd + 0.015);
-  const nearestNoteMidi = (t: number) => {
-    if (notes.length === 0) return 60;
-    let best = notes[0];
-    let bestD = Math.abs(t - (best.origStart + best.origEnd) * 0.5);
-    for (const n of notes) {
-      const d = Math.abs(t - (n.origStart + n.origEnd) * 0.5);
-      if (d < bestD) { bestD = d; best = n; }
-    }
-    return best.origMidi;
-  };
-  let unvoiced: FramePitch[] = [];
-  const commitUnvoiced = () => {
-    if (unvoiced.length >= 4) {
-      const origStart = Math.max(0, unvoiced[0].time - 0.01);
-      const origEnd = Math.min(duration, unvoiced[unvoiced.length - 1].time + 0.015);
-      const m = nearestNoteMidi((origStart + origEnd) * 0.5);
-      const buckets = Math.max(12, Math.min(48, Math.round((origEnd - origStart) * 60)));
-      const peaks = buildWaveformPeaks(mono, sampleRate, origStart, origEnd, buckets);
-      let pMax = 0;
-      for (const p of peaks) if (p > pMax) pMax = p;
-      const denom = Math.max(pMax, maxRms * 0.6, 0.001);
-      const normPeaks = peaks.map((p) => Math.max(0.08, p / denom));
-      notes.push({
-        id: `sib_${notes.length + 1}_${Math.round(origStart * 1000)}`,
-        origStart,
-        origEnd,
-        start: origStart,
-        end: origEnd,
-        origMidi: m,
-        targetMidi: m,
-        modulationPct: 100,
-        driftPct: 100,
-        formantShift: 0,
-        gainDb: 0,
-        transitionMs: 18,
-        transitionSmoothPct: 20,
-        isSibilant: true,
-        contour: [
-          { t: 0, origDelta: 0, amp: 0.5 },
-          { t: 1, origDelta: 0, amp: 0.5 },
-        ],
-        waveformPeaks: normPeaks,
-      });
-    }
-    unvoiced = [];
-  };
-  const unvoicedFloor = Math.max(0.00025, maxRms * 0.003);
-  for (const f of frames) {
-    if (f.rms >= unvoicedFloor && !isTimeCovered(f.time)) unvoiced.push(f);
-    else if (unvoiced.length > 0) commitUnvoiced();
-  }
-  commitUnvoiced();
-
-  // Fill ALL remaining empty/quiet timeline gaps (>= 0.04s) so no region is ever skipped during analysis
-  notes.sort((a, b) => a.start - b.start);
-  const gapNotes: PitchNote[] = [];
-  const addGapBlob = (gStart: number, gEnd: number) => {
-    if (gEnd - gStart < 0.04) return;
-    const m = nearestNoteMidi((gStart + gEnd) * 0.5);
-    const buckets = Math.max(12, Math.min(48, Math.round((gEnd - gStart) * 50)));
-    const peaks = buildWaveformPeaks(mono, sampleRate, gStart, gEnd, buckets);
-    const denom = Math.max(maxRms * 0.85, 0.001);
-    const normPeaks = peaks.map((p) => Math.max(0.08, Math.min(0.42, p / denom)));
-    gapNotes.push({
-      id: `gap_${gapNotes.length + 1}_${Math.round(gStart * 1000)}`,
-      origStart: gStart,
-      origEnd: gEnd,
-      start: gStart,
-      end: gEnd,
-      origMidi: m,
-      targetMidi: m,
-      modulationPct: 100,
-      driftPct: 100,
-      formantShift: 0,
-      gainDb: 0,
-      transitionMs: 18,
-      transitionSmoothPct: 20,
-      isSibilant: true,
-      contour: [
-        { t: 0, origDelta: 0, amp: 0.12 },
-        { t: 1, origDelta: 0, amp: 0.12 },
-      ],
-      waveformPeaks: normPeaks,
-    });
-  };
-
-  if (notes.length === 0 && duration >= 0.04) {
-    addGapBlob(0, duration);
-  } else {
-    let cursor = 0;
-    for (const n of notes) {
-      if (n.origStart - cursor >= 0.04) addGapBlob(cursor, n.origStart);
-      cursor = Math.max(cursor, n.origEnd);
-    }
-    if (duration - cursor >= 0.04) addGapBlob(cursor, duration);
-  }
-  if (gapNotes.length > 0) {
-    notes.push(...gapNotes);
-  }
+  // Keep ONLY genuine voiced note blobs — never draw gray striped blobs over quiet/silent waveform tails!
   notes.sort((a, b) => a.start - b.start);
 
-  // Stitch overlapping or closely spaced syllables (<= 160ms) so notes stay connected like Melodyne
+  // Stitch only genuinely connected syllables (<= 90ms) so quiet pauses stay clean
   for (let i = 0; i + 1 < notes.length; i++) {
     const a = notes[i];
     const b = notes[i + 1];
     const gap = b.start - a.end;
-    if (gap <= 0.16) {
+    if (gap <= 0.09) {
       const minSeam = a.start + 0.015;
       const maxSeam = Math.max(minSeam, b.end - 0.015);
       const seam = Math.max(minSeam, Math.min(maxSeam, (a.end + b.start) * 0.5));

@@ -47,6 +47,7 @@ interface MelodyneToolbarProps {
   isPlaying: boolean;
   isRecording: boolean;
   isLooping: boolean;
+  isSolo: boolean;
   isBypassed: boolean;
   noteAuditionEnabled: boolean;
   showOriginalNotes: boolean;
@@ -63,6 +64,7 @@ interface MelodyneToolbarProps {
   onToggleTrackList: () => void;
   onTogglePlay: () => void;
   onToggleLoop: () => void;
+  onToggleSolo: () => void;
   onToggleBypass: () => void;
   onToggleNoteAudition: () => void;
   onToggleOriginalNotes: () => void;
@@ -102,6 +104,7 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
   isPlaying,
   isRecording,
   isLooping,
+  isSolo,
   isBypassed,
   noteAuditionEnabled,
   showOriginalNotes,
@@ -118,6 +121,7 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
   onToggleTrackList,
   onTogglePlay,
   onToggleLoop,
+  onToggleSolo,
   onToggleBypass,
   onToggleNoteAudition,
   onToggleOriginalNotes,
@@ -535,6 +539,21 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
             }`}
           >
             <Repeat className="w-3 h-3" />
+          </button>
+          <button
+            onClick={onToggleSolo}
+            title={isSolo ? 'Solo Vocal: ĐANG BẬT (phát riêng giọng hát)' : 'Solo Vocal: ĐANG TẮT (phát chung)'}
+            className={`h-full px-2 border-l text-[10.5px] font-bold transition-colors ${
+              isClassic ? 'border-[#b5b8c0]' : 'border-[#2f3440]'
+            } ${
+              isSolo
+                ? 'bg-[#e67e32] text-white'
+                : isClassic
+                  ? 'text-[#3c424d] hover:bg-white'
+                  : 'text-[#cfd4de] hover:bg-[#232730]'
+            }`}
+          >
+            S
           </button>
         </div>
 

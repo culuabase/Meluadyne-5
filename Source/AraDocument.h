@@ -17,6 +17,8 @@ public:
     bool isAnalyzing = false;
     std::atomic<int64_t> lastPlayheadSample { -1 };
     std::atomic<int64_t> previewPlayheadSample { -1 };
+    std::atomic<bool> lastHostPlaying { false };
+    std::atomic<bool> editorSoloMode { false };
     std::atomic<double> lastHostBpm { 120.0 };
     std::atomic<int> lastTimeSigNum { 4 };
     std::atomic<int> lastTimeSigDen { 4 };

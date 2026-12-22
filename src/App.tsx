@@ -18,6 +18,7 @@ import { MelodyneMenuBar } from './components/MelodyneMenuBar';
 import { PitchCanvas } from './components/PitchCanvas';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { MelodyneToolbar } from './components/TopBar';
+import { AppearanceModal } from './components/AppearanceModal';
 import { VstExportModal } from './components/VstExportModal';
 import {
   AlgorithmMode,
@@ -31,12 +32,28 @@ import {
   VibratoParams,
 } from './types/pitch';
 import {
+  DEFAULT_TOOL_SHORTCUTS,
   loadToolShortcuts,
   saveToolShortcuts,
   TOOL_SHORTCUT_META,
   ToolShortcutMap,
 } from './types/shortcuts';
-import { clamp, detectKeyAndScale, getGridStepSeconds, NOTE_NAMES, SCALE_DEFINITIONS, snapMidiToScale } from './utils/musicTheory';
+import {
+  AppearancePreset,
+  AppearanceSettings,
+  DEFAULT_APPEARANCE,
+} from './utils/appearance';
+import {
+  clamp,
+  detectKeyAndScale,
+  getGridStepSeconds,
+  isMidiInScale,
+  MIDI_MAX,
+  MIDI_MIN,
+  NOTE_NAMES,
+  SCALE_DEFINITIONS,
+  snapMidiToScale,
+} from './utils/musicTheory';
 
 const PREFS_STORAGE_KEY = 'toneblob_studio_prefs_v1';
 
@@ -49,6 +66,7 @@ interface SavedPrefs {
   pxPerSecond: number;
   pxPerSemitone: number;
   canvasTheme: CanvasTheme;
+  appearance: AppearanceSettings;
   noteAuditionEnabled: boolean;
   showOriginalNotes: boolean;
   tool: ToolMode;
@@ -91,6 +109,7 @@ export default function App() {
   // Undo / Redo History
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const historyIdxRef = useRef<number>(-1);
 
   // Editor Controls
   const [tool, setTool] = useState<ToolMode>(initialPrefs.tool ?? 'pitch');
@@ -110,6 +129,7 @@ export default function App() {
   const [showOriginalNotes, setShowOriginalNotes] = useState<boolean>(
     initialPrefs.showOriginalNotes ?? true
   );
+  const [isSolo, setIsSolo] = useState<boolean>(false);
   const [toolShortcuts, setToolShortcuts] = useState<ToolShortcutMap>(() => loadToolShortcuts());
   const holdAuditionTimerRef = useRef<number | null>(null);
   const holdAuditionHandleRef = useRef<SustainedToneHandle | null>(null);
@@ -130,6 +150,11 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [showTrackList, setShowTrackList] = useState<boolean>(initialPrefs.showTrackList ?? true);
   const [vstModalOpen, setVstModalOpen] = useState<boolean>(false);
+  const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() => ({
+    ...DEFAULT_APPEARANCE,
+    ...(initialPrefs.appearance ?? {}),
+  }));
   const [notice, setNotice] = useState<string | null>(null);
 
   const showNotice = useCallback((msg: string) => {
@@ -164,6 +189,7 @@ export default function App() {
         pxPerSecond,
         pxPerSemitone,
         canvasTheme,
+        appearance,
         noteAuditionEnabled,
         showOriginalNotes,
         tool,
@@ -174,6 +200,7 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [
+    appearance,
     bpm,
     canvasTheme,
     keyRoot,
@@ -223,7 +250,16 @@ export default function App() {
         setGlobalPeaks(result.peaks);
         setNotes(result.notes);
         setSelectedIds(new Set());
-        setHistory([{ notes: result.notes.map((n) => ({ ...n })), label: 'Bản gốc' }]);
+        setHistory([
+          {
+            notes: result.notes.map((n) => ({
+              ...n,
+              customCurve: n.customCurve ? n.customCurve.map((p) => ({ ...p })) : undefined,
+            })),
+            label: 'Bản gốc',
+          },
+        ]);
+        historyIdxRef.current = 0;
         setHistoryIdx(0);
         setPlayheadTime(0);
         if (metaBpm) setBpm(metaBpm);
@@ -272,40 +308,54 @@ export default function App() {
     [ensureAudioContext, loadAudioBuffer]
   );
 
+  const cloneNotesForHistory = (list: PitchNote[]): PitchNote[] =>
+    list.map((n) => ({
+      ...n,
+      customCurve: n.customCurve ? n.customCurve.map((p) => ({ ...p })) : undefined,
+    }));
+
   const handleNotesChange = useCallback(
     (nextNotes: PitchNote[], commitHistory = true, label = 'Chỉnh sửa nốt') => {
       setNotes(nextNotes);
       renderedDirtyRef.current = true;
       if (commitHistory) {
+        const cloned = cloneNotesForHistory(nextNotes);
+        const baseIdx = Math.max(-1, historyIdxRef.current);
+        const nextIdx = Math.min(39, baseIdx + 1);
+        historyIdxRef.current = nextIdx;
+        setHistoryIdx(nextIdx);
         setHistory((prev) => {
-          const sliced = prev.slice(0, historyIdx + 1);
-          const cloned = nextNotes.map((n) => ({ ...n }));
-          const next = [...sliced, { notes: cloned, label }].slice(-40);
-          setHistoryIdx(next.length - 1);
-          return next;
+          const sliced = prev.slice(0, Math.min(prev.length, baseIdx + 1));
+          return [...sliced, { notes: cloned, label }].slice(-40);
         });
       }
     },
-    [historyIdx]
+    []
   );
 
   const handleUndo = useCallback(() => {
-    if (historyIdx <= 0) return;
-    const nextIdx = historyIdx - 1;
+    const curIdx = historyIdxRef.current;
+    if (curIdx <= 0) return;
+    const nextIdx = curIdx - 1;
     const snap = history[nextIdx];
+    if (!snap) return;
+    historyIdxRef.current = nextIdx;
     setHistoryIdx(nextIdx);
-    setNotes(snap.notes.map((n) => ({ ...n })));
+    setNotes(cloneNotesForHistory(snap.notes));
     renderedDirtyRef.current = true;
-  }, [history, historyIdx]);
+  }, [history]);
 
   const handleRedo = useCallback(() => {
-    if (historyIdx >= history.length - 1) return;
-    const nextIdx = historyIdx + 1;
+    const curIdx = historyIdxRef.current;
+    if (curIdx >= history.length - 1) return;
+    const nextIdx = curIdx + 1;
     const snap = history[nextIdx];
+    if (!snap) return;
+    historyIdxRef.current = nextIdx;
     setHistoryIdx(nextIdx);
-    setNotes(snap.notes.map((n) => ({ ...n })));
+    setNotes(cloneNotesForHistory(snap.notes));
     renderedDirtyRef.current = true;
-  }, [history, historyIdx]);
+  }, [history]);
 
   const getPlaybackBuffer = useCallback(
     (ctx: AudioContext): AudioBuffer | null => {
@@ -611,6 +661,29 @@ export default function App() {
         })),
       ];
 
+      let mergedCustomCurve: PitchNote['customCurve'] = undefined;
+      if ((left.customCurve && left.customCurve.length >= 2) || (right.customCurve && right.customCurve.length >= 2)) {
+        const combined: Array<{ t: number; offset: number }> = [];
+        if (left.customCurve && left.customCurve.length >= 2) {
+          for (const nd of left.customCurve) {
+            combined.push({
+              t: Number(clamp((nd.t * durL) / totalDur, 0, 1).toFixed(4)),
+              offset: Number(clamp(nd.offset + (left.targetMidi - weightedMidi), -6, 6).toFixed(3)),
+            });
+          }
+        }
+        if (right.customCurve && right.customCurve.length >= 2) {
+          for (const nd of right.customCurve) {
+            combined.push({
+              t: Number(clamp((durL + nd.t * durR) / totalDur, 0, 1).toFixed(4)),
+              offset: Number(clamp(nd.offset + (right.targetMidi - weightedMidi), -6, 6).toFixed(3)),
+            });
+          }
+        }
+        combined.sort((a, b) => a.t - b.t);
+        if (combined.length >= 2) mergedCustomCurve = combined;
+      }
+
       const merged: PitchNote = {
         ...left,
         start: mergedStart,
@@ -622,7 +695,7 @@ export default function App() {
         waveformPeaks: resampledPeaks,
         contour: mergedContour,
         isSibilant: left.isSibilant && right.isSibilant,
-        customCurve: undefined,
+        customCurve: mergedCustomCurve,
       };
 
       const next = notes
@@ -775,6 +848,239 @@ export default function App() {
     [handleNotesChange, notes, selectedIds, showNotice]
   );
 
+  const handleResetUiSettings = useCallback(() => {
+    setCanvasTheme('classic');
+    setAppearance({ ...DEFAULT_APPEARANCE });
+    setSnapToScale(true);
+    setNoteAuditionEnabled(true);
+    setShowOriginalNotes(true);
+    setShowTrackList(true);
+    setPxPerSecond(210);
+    setPxPerSemitone(24);
+    handleToolShortcutsChange({ ...DEFAULT_TOOL_SHORTCUTS });
+    showNotice('Đã đặt lại cài đặt giao diện mặc định');
+  }, [handleToolShortcutsChange, showNotice]);
+
+  const handleApplyAppearancePreset = useCallback(
+    (preset: AppearancePreset) => {
+      setCanvasTheme(preset.theme);
+      setAppearance({
+        presetId: preset.id,
+        ...preset.settings,
+      });
+    },
+    []
+  );
+
+  const handleInvertSelection = useCallback(() => {
+    setSelectedIds((prev) => new Set(notes.filter((n) => !prev.has(n.id)).map((n) => n.id)));
+  }, [notes]);
+
+  const handleSelectOutOfScale = useCallback(() => {
+    if (scaleType === 'chromatic') return;
+    const ids = notes
+      .filter((n) => !n.isSibilant && !isMidiInScale(n.targetMidi, keyRoot, scaleType))
+      .map((n) => n.id);
+    setSelectedIds(new Set(ids));
+    showNotice(`Đã chọn ${ids.length} nốt lệch thang âm`);
+  }, [keyRoot, notes, scaleType, showNotice]);
+
+  const handleSelectUnedited = useCallback(() => {
+    const ids = notes
+      .filter((n) => {
+        const edited =
+          Math.abs(n.targetMidi - n.origMidi) > 0.05 ||
+          Math.abs(n.driftPct - 100) > 0.5 ||
+          Math.abs(n.modulationPct - 100) > 0.5 ||
+          Math.abs(n.formantShift) > 0.05 ||
+          Math.abs(n.gainDb) > 0.05 ||
+          Boolean(n.customCurve && n.customCurve.length > 0);
+        return !edited;
+      })
+      .map((n) => n.id);
+    setSelectedIds(new Set(ids));
+    showNotice(`Đã chọn ${ids.length} nốt chưa chỉnh`);
+  }, [notes, showNotice]);
+
+  const handleSnapSelectionToScale = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) => {
+      if ((!targetAll && !selectedIds.has(n.id)) || n.isSibilant) return n;
+      const nextMidi = snapToScale
+        ? snapMidiToScale(n.origMidi, keyRoot, scaleType)
+        : Math.round(n.origMidi);
+      return { ...n, targetMidi: clamp(nextMidi, MIDI_MIN, MIDI_MAX) };
+    });
+    handleNotesChange(updated, true, 'Căn vào thang âm / nửa cung');
+    showNotice(snapToScale ? 'Đã căn nốt vào thang âm' : 'Đã căn nốt về nửa cung gần nhất');
+  }, [handleNotesChange, keyRoot, notes, scaleType, selectedIds, showNotice, snapToScale]);
+
+  const handleTransposeNotes = useCallback(
+    (semitones: number) => {
+      const targetAll = selectedIds.size === 0;
+      const updated = notes.map((n) => {
+        if ((!targetAll && !selectedIds.has(n.id)) || n.isSibilant) return n;
+        return { ...n, targetMidi: clamp(n.targetMidi + semitones, MIDI_MIN, MIDI_MAX) };
+      });
+      handleNotesChange(updated, true, `Dịch cao độ ${semitones > 0 ? `+${semitones}` : semitones} st`);
+      showNotice(`Đã dịch cao độ ${semitones > 0 ? `+${semitones}` : semitones} nửa cung`);
+    },
+    [handleNotesChange, notes, selectedIds, showNotice]
+  );
+
+  const handleFlattenDriftAndVibrato = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) =>
+      targetAll || selectedIds.has(n.id) ? { ...n, driftPct: 0, modulationPct: 0 } : n
+    );
+    handleNotesChange(updated, true, 'Làm phẳng Drift & Vibrato (0%)');
+    showNotice('Đã làm phẳng Drift & Vibrato về 0%');
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
+  const handleRestoreNaturalDriftAndVibrato = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) =>
+      targetAll || selectedIds.has(n.id) ? { ...n, driftPct: 100, modulationPct: 100 } : n
+    );
+    handleNotesChange(updated, true, 'Khôi phục Drift & Vibrato (100%)');
+    showNotice('Đã khôi phục Drift & Vibrato gốc (100%)');
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    const target = notes.find(
+      (n) => playheadTime > n.start + 0.04 && playheadTime < n.end - 0.04
+    );
+    if (!target) {
+      showNotice('Hãy đặt kim phát (Playhead) vào giữa nốt cần cắt.');
+      return;
+    }
+    handleSplitNote(target.id, playheadTime);
+  }, [handleSplitNote, notes, playheadTime, showNotice]);
+
+  const handleMergeSelectedAdjacent = useCallback(() => {
+    if (selectedIds.size < 2) return;
+    const ordered = [...notes].sort((a, b) => a.start - b.start);
+    const working = [...ordered];
+    const nextSelected = new Set<string>();
+    let mergedPairs = 0;
+
+    for (let i = working.length - 2; i >= 0; i--) {
+      const left = working[i];
+      const right = working[i + 1];
+      if (!selectedIds.has(left.id) || !selectedIds.has(right.id)) continue;
+      if (right.start - left.end > 0.14) continue;
+
+      const durL = Math.max(0.01, left.end - left.start);
+      const durR = Math.max(0.01, right.end - right.start);
+      const totalDur = durL + durR;
+      const weightedMidi = (left.targetMidi * durL + right.targetMidi * durR) / totalDur;
+      const weightedOrigMidi = (left.origMidi * durL + right.origMidi * durR) / totalDur;
+      const peaks = [...left.waveformPeaks, ...right.waveformPeaks];
+      const resampledPeaks =
+        peaks.length <= 64
+          ? peaks
+          : Array.from({ length: 64 }, (_, k) => peaks[Math.min(peaks.length - 1, Math.floor((k * peaks.length) / 64))]);
+      const mergedContour = [
+        ...left.contour.map((p) => ({
+          ...p,
+          t: (p.t * durL) / totalDur,
+          origDelta: p.origDelta + (left.origMidi - weightedOrigMidi),
+        })),
+        ...right.contour.map((p) => ({
+          ...p,
+          t: (durL + p.t * durR) / totalDur,
+          origDelta: p.origDelta + (right.origMidi - weightedOrigMidi),
+        })),
+      ];
+      let mergedCustomCurve: PitchNote['customCurve'] = undefined;
+      if ((left.customCurve && left.customCurve.length >= 2) || (right.customCurve && right.customCurve.length >= 2)) {
+        const combined: Array<{ t: number; offset: number }> = [];
+        for (const nd of left.customCurve ?? []) {
+          combined.push({
+            t: Number(clamp((nd.t * durL) / totalDur, 0, 1).toFixed(4)),
+            offset: Number(clamp(nd.offset + (left.targetMidi - weightedMidi), -6, 6).toFixed(3)),
+          });
+        }
+        for (const nd of right.customCurve ?? []) {
+          combined.push({
+            t: Number(clamp((durL + nd.t * durR) / totalDur, 0, 1).toFixed(4)),
+            offset: Number(clamp(nd.offset + (right.targetMidi - weightedMidi), -6, 6).toFixed(3)),
+          });
+        }
+        combined.sort((a, b) => a.t - b.t);
+        if (combined.length >= 2) mergedCustomCurve = combined;
+      }
+
+      const merged: PitchNote = {
+        ...left,
+        start: Math.min(left.start, right.start),
+        end: Math.max(left.end, right.end),
+        origStart: Math.min(left.origStart, right.origStart),
+        origEnd: Math.max(left.origEnd, right.origEnd),
+        targetMidi: weightedMidi,
+        origMidi: weightedOrigMidi,
+        waveformPeaks: resampledPeaks,
+        contour: mergedContour,
+        isSibilant: left.isSibilant && right.isSibilant,
+        customCurve: mergedCustomCurve,
+      };
+      working.splice(i, 2, merged);
+      nextSelected.delete(right.id);
+      nextSelected.add(merged.id);
+      mergedPairs++;
+    }
+
+    if (mergedPairs === 0) {
+      showNotice('Không có cặp nốt liền kề nào đủ gần để gộp.');
+      return;
+    }
+    handleNotesChange(working, true, `Gộp ${mergedPairs} cặp nốt liền kề`);
+    setSelectedIds(nextSelected);
+    showNotice(`Đã gộp ${mergedPairs} cặp nốt liền kề`);
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
+  const handleResetPitchOnly = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) =>
+      targetAll || selectedIds.has(n.id) ? { ...n, targetMidi: n.origMidi } : n
+    );
+    handleNotesChange(updated, true, 'Đặt lại cao độ (Pitch)');
+    showNotice('Đã đặt lại cao độ về gốc');
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
+  const handleResetFormantAndLevel = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) =>
+      targetAll || selectedIds.has(n.id)
+        ? { ...n, formantShift: 0, gainDb: 0, attackPct: 100 }
+        : n
+    );
+    handleNotesChange(updated, true, 'Đặt lại Formant & Âm lượng');
+    showNotice('Đã đặt lại Formant & Âm lượng về gốc');
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
+  const handleResetTimingOnly = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) =>
+      targetAll || selectedIds.has(n.id)
+        ? { ...n, start: n.origStart, end: n.origEnd, transitionMs: 22 }
+        : n
+    );
+    handleNotesChange(updated, true, 'Đặt lại thời gian (Timing)');
+    showNotice('Đã đặt lại thời gian về gốc');
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
+  const handleResetExpressionOnly = useCallback(() => {
+    const targetAll = selectedIds.size === 0;
+    const updated = notes.map((n) =>
+      targetAll || selectedIds.has(n.id)
+        ? { ...n, driftPct: 100, modulationPct: 100, vibrato: undefined, customCurve: undefined }
+        : n
+    );
+    handleNotesChange(updated, true, 'Đặt lại Drift / Vibrato / Curve');
+    showNotice('Đã đặt lại Drift, Vibrato và đường vẽ');
+  }, [handleNotesChange, notes, selectedIds, showNotice]);
+
   const handleResetAll = useCallback(() => {
     const updated = notes.map((n) => ({
       ...n,
@@ -921,20 +1227,51 @@ export default function App() {
       <MelodyneMenuBar
         algorithm={algorithm}
         canvasTheme={canvasTheme}
+        scaleType={scaleType}
         canUndo={historyIdx > 0}
         canRedo={historyIdx < history.length - 1}
+        hasNotes={notes.length > 0}
+        selectedCount={selectedIds.size}
+        showTrackList={showTrackList}
+        showOriginalNotes={showOriginalNotes}
+        noteAuditionEnabled={noteAuditionEnabled}
+        isSolo={isSolo}
+        snapToScale={snapToScale}
         onImportAudio={triggerImportAudio}
         onToggleRecord={handleToggleRecord}
         onLoadDemo={handleLoadDemo}
+        onToggleTrackList={() => setShowTrackList((v) => !v)}
+        onToggleOriginalNotes={() => setShowOriginalNotes((v) => !v)}
+        onToggleNoteAudition={() => setNoteAuditionEnabled((v) => !v)}
+        onToggleSolo={() => setIsSolo((v) => !v)}
+        onToggleSnapToScale={() => setSnapToScale((v) => !v)}
+        onAutoDetectKey={handleAutoDetectKey}
+        onResetUiSettings={handleResetUiSettings}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onSelectAll={() => setSelectedIds(new Set(notes.map((n) => n.id)))}
+        onSelectNone={() => setSelectedIds(new Set())}
+        onInvertSelection={handleInvertSelection}
+        onSelectOutOfScale={handleSelectOutOfScale}
+        onSelectUnedited={handleSelectUnedited}
+        onSnapToScale={handleSnapSelectionToScale}
+        onTranspose={handleTransposeNotes}
+        onFlattenDriftAndVibrato={handleFlattenDriftAndVibrato}
+        onRestoreNaturalDriftAndVibrato={handleRestoreNaturalDriftAndVibrato}
+        onSplitAtPlayhead={handleSplitAtPlayhead}
+        onMergeSelectedAdjacent={handleMergeSelectedAdjacent}
+        onResetPitchOnly={handleResetPitchOnly}
+        onResetFormantAndLevel={handleResetFormantAndLevel}
+        onResetTimingOnly={handleResetTimingOnly}
+        onResetExpressionOnly={handleResetExpressionOnly}
         onResetAll={handleResetAll}
+        onDeleteSelected={handleDeleteSelected}
         onAlgorithmChange={(algo) => {
           setAlgorithm(algo);
           showNotice(`Thuật toán: ${algo === 'melodic' ? 'Melodic (Vocal)' : algo === 'percussive' ? 'Percussive' : 'Universal'}`);
         }}
         onToggleTheme={() => setCanvasTheme((t) => (t === 'classic' ? 'dark' : 'classic'))}
+        onOpenAppearance={() => setAppearanceModalOpen((v) => !v)}
         onExportWav={handleExportWav}
         onOpenVstExport={() => setVstModalOpen(true)}
       />
@@ -947,6 +1284,7 @@ export default function App() {
         isPlaying={isPlaying}
         isRecording={isRecording}
         isLooping={isLooping}
+        isSolo={isSolo}
         isBypassed={isBypassed}
         keyRoot={keyRoot}
         scaleType={scaleType}
@@ -963,6 +1301,7 @@ export default function App() {
         onToggleTrackList={() => setShowTrackList((v) => !v)}
         onTogglePlay={handleTogglePlay}
         onToggleLoop={() => setIsLooping((l) => !l)}
+        onToggleSolo={() => setIsSolo((s) => !s)}
         onToggleBypass={handleToggleBypass}
         onToggleRecord={handleToggleRecord}
         onToggleNoteAudition={() => setNoteAuditionEnabled((v) => !v)}
@@ -1088,6 +1427,7 @@ export default function App() {
           selectedIds={selectedIds}
           tool={tool}
           canvasTheme={canvasTheme}
+          appearance={appearance}
           keyRoot={keyRoot}
           scaleType={scaleType}
           snapToScale={snapToScale}
@@ -1159,6 +1499,20 @@ export default function App() {
           {notice}
         </div>
       )}
+
+      <AppearanceModal
+        open={appearanceModalOpen}
+        canvasTheme={canvasTheme}
+        appearance={appearance}
+        onChange={setAppearance}
+        onApplyPreset={handleApplyAppearancePreset}
+        onToggleTheme={() => setCanvasTheme((t) => (t === 'classic' ? 'dark' : 'classic'))}
+        onReset={() => {
+          setCanvasTheme('classic');
+          setAppearance({ ...DEFAULT_APPEARANCE });
+        }}
+        onClose={() => setAppearanceModalOpen(false)}
+      />
 
       <VstExportModal open={vstModalOpen} onClose={() => setVstModalOpen(false)} />
     </div>

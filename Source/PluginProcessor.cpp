@@ -34,6 +34,7 @@ toneblob::PitchParams ToneBlobAudioProcessor::readPitchParams() const noexcept {
 
 void ToneBlobAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     pitchEngine.prepare(sampleRate, samplesPerBlock);
+    setLatencySamples(pitchEngine.getLatencySamples());
     prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
 }
 
